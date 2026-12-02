@@ -811,8 +811,8 @@ class ImageStore:
         # 可用时打标与复核字段以远程为主（Blue-Eye 主判比本地 Yahoo 分数准得多）。
         remote_nsfw: dict | None = None,
         # v8.13.0：远程判定是否处于「预期启用」状态（remote_mode=auto）。
-        # 为 True 但 remote_nsfw 不可用时 → review_status=0 待人工复核
-        # （TODO §5.3：远程不可用不回退本地判定口径，宁可卡人审也不瞎放行）。
+        # v8.14.8 起：为 True 但 remote_nsfw 不可用时 → 回退本地分自动裁决，
+        # 与 local 模式同口径（不再卡 review_status=0 待人工复核）。
         remote_expected: bool = False,
         # v7.8.2：只复制、不搬走源文件。第三方插件（如萌萌今日老婆）把参考图
         # 传进来时，源图在它自己的数据目录里，os.replace 会直接把它的图搬走。
@@ -1020,13 +1020,12 @@ class ImageStore:
                     _review_by, _review_at = "auto", time.time()
             except Exception:
                 pass
-        elif remote_expected:
-            # remote_mode=auto 但远程不可用/未注入（TODO §5.3 降级口径）：
-            # 不按本地分自动放行，卡待人工复核；本地检测结果仍写 nsfw 位作参考
-            _review_status, _review_auto = 0, 0
         elif self._nsfw_enabled():
-            # 纯本地模式（remote_mode=local）：本地检测结论视作自动裁决，与存量
-            # 迁移口径一致（nsfw=1→2 / 否则 1），图库展示行为不变
+            # 纯 local 模式，以及 auto 模式但远程不可用/未注入（remote_expected=True）：
+            # 都按本地分自动裁决（v8.14.8 起不再卡待人工复核），与存量迁移口径
+            # 一致（nsfw=1→2 / 否则 1），图库展示行为不变。
+            if remote_expected:
+                logger.debug("[图库] auto 模式远程结论不可用，复核字段按本地分回退裁决")
             _review_status = 2 if _nsfw == 1 else 1
             _review_auto = 1
             _review_level = "explicit" if _nsfw == 1 else "safe"

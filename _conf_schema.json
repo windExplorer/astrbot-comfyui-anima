@@ -1880,7 +1880,7 @@
               "auto"
             ],
             "description": "远程判定模式（实验性）",
-            "hint": "local（默认，推荐）：始终用内置 open_nsfw 检测，升级后行为不变、无需任何设置。auto（实验性）：当 ComfyUI 中转站往 history 注入了 nsfw 结论时才用远程判定（需另部署 nsfw-check 服务）；远程不可用时该图卡待人工复核（不按本地分放行）。复核结论可在 WebUI 复核页人工裁决并写回 nsfw-check。"
+            "hint": "local（默认，推荐）：始终用内置 open_nsfw 检测，升级后行为不变、无需任何设置。auto（实验性）：当 ComfyUI 中转站往 history 注入了 nsfw 结论时才用远程判定（需另部署 nsfw-check 服务）；远程不可用/未注入时回退本地 open_nsfw 自动裁决（与 local 一致，不再卡待人工复核）。仅当远程真的给出 review 结论时图才进待人工复核，可在 WebUI 复核页人工裁决并写回 nsfw-check。"
           },
           "check_url": {
             "type": "string",

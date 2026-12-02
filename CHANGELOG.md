@@ -4,6 +4,21 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.14.8（远程检测没开，本地兜底也不生效；图全进「待人工复核」）
+
+**现象**：`gallery.nsfw.remote_mode=auto` 但 nsfw-check/TaskHub 没部署（history 里没有 `nsfw` 注入）时，出图照常发（发送闸确实回退了本地），但图库 / 分享站里看不到这些图——归档全被标成 `review_status=0` 待人工复核，聊天侧召回的编号空间也把它们排除了。看起来就是「远程没开，本地检测也没跑」。
+
+**根因**：v8.13.0 落地的降级口径（`docs/TODO-审核与NSFW展示策略.md` §5.3 / §10-4）是「远程不可用 → 卡待人工，不按本地分放行」，`image_store.py` 的 `archive_image` 有一个 `elif remote_expected:` 分支，只要 `auto` 且远程结论不可用就直接写 `review_status=0, review_auto=0`。本地检测其实照常跑了（`_detect_nsfw(remote=None)` 回退本地），只是分数只写 `nsfw` 位作参考，不参与复核裁决。旧 CHANGELOG v7.12.1 又写着 auto「没注入则自动回退本地」，两处口径打架，排查时很容易误判成检测没跑。
+
+**修复**：
+- `image_store.py`：删掉 `elif remote_expected:` 待人工分支，auto 远程不可用 / 未注入时与纯 local 同口径——按本地分自动裁决 `review_status=2/1`、`review_auto=1`、`review_level=explicit/safe`；`remote_expected` 参数保留兼容调用方，仅打一条 debug 日志说明走了回退。远程**确实给出** `review` 结论时仍标待人工，主判地位不变。
+- `main.py`：`_nsfw_remote_expected` / `_nsfw_pre_from_remote` 的 docstring 同步新口径（服务停机与 `level=unavailable` 都回退本地，不再说归档卡人工）。
+- `_conf_schema.json`：`remote_mode` 的 hint 改写为「远程不可用回退本地，仅远程给出 review 才进复核」，去掉旧的「卡待人工复核、不按本地分放行」。
+- `docs/TODO-审核与NSFW展示策略.md`：§2.4 真值优先级、§5.3 降级、§10 决策 3/4、顶部「当前进展」同步；保留远程可用时本地仅参考 / 分歧预警的定位。
+- `tests/test_nsfw_remote_mode.py`：新增守卫——schema 文案、源码不得复活 `elif remote_expected:` 分支、真实 `ImageStore.archive_image` 三种场景（本地 NSFW→2 / 本地安全→1 / 远程 review→仍 0），共 27 项全过；`test_nsfw_cmd_reply.py` 与 `py_compile` 无回归。
+
+**口径变更**：这是设计决策回退（v8.13.0~v8.14.7 卡人工 → v8.14.8 回退本地）；本地 OpenNSFW 在远程不可用时重新成为裁决依据，误判风险由远程主判与人工复核页兜底（远程有结论时仍以远程为主）。
+
 ## v8.14.7（基础工作流只能整库导出，想拿单张工作流的 JSON 没有入口）
 
 **现象**：基础工作流页只有顶部「导出 JSON」，一次把整个库打成一个备份包；想单独下载某张工作流的 JSON 文件，页面上没有入口。

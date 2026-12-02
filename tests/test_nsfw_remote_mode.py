@@ -1,9 +1,11 @@
-"""NSFW 远程判定模式的默认值与降级自检（v7.12.1）。
+"""NSFW 远程判定模式的默认值与降级自检（v7.12.1 / v8.14.8 改）。
 
 核心契约：默认 local 模式必须等价原行为——_remote_nsfw_verdict 恒返回 None，
 _detect_nsfw 走本地 open_nsfw；只有显式 auto 且有远程结论时才用远程。
+v8.14.8 起：auto 远程不可用时归档按本地分自动裁决（review_status=1/2），
+不再一律卡待人工复核；远程真的给出 review 结论仍卡人工。
 
-    uv run --no-project --python 3.12 python tests/test_nsfw_remote_mode.py
+    python tests/test_nsfw_remote_mode.py
 """
 from __future__ import annotations
 
@@ -67,6 +69,8 @@ def test_schema_default_local():
     check("schema 默认 local", rm["default"] == "local", rm)
     check("options 含 local/auto", set(rm["options"]) == {"local", "auto"}, rm)
     check("说明标注实验性", "实验性" in rm["description"])
+    check("hint 标明远程不可用回退本地", "回退本地" in rm["hint"], rm["hint"])
+    check("hint 不再写卡待人工", "待人工复核" not in rm["hint"] or "不再卡待人工复核" in rm["hint"], rm["hint"])
 
 
 def test_verdict_default_local():
@@ -101,9 +105,60 @@ def test_db_columns_default_null():
     check("INSERT 含 5 个远程列", "nsfw_remote_level, nsfw_remote_score, diverge, review_status, review_auto" in src)
 
 
+def test_no_pending_branch():
+    """源码守卫：auto 远程不可用不再走 elif remote_expected 卡待人工的分支。"""
+    src = (ROOT / "image_store.py").read_text(encoding="utf-8-sig")
+    check("不存在 auto 卡待人工分支", "elif remote_expected:" not in src)
+    check("保留 remote_expected 参数兼容调用", "remote_expected: bool = False" in src)
+
+
+def test_archive_auto_fallback_local():
+    """归档层：auto 远程没结论时按本地分自动裁决；远程有 review 结论仍卡人工。"""
+    import tempfile
+
+    from image_store import SRC_GEN, ImageStore
+
+    tmp = Path(tempfile.mkdtemp())
+    st = ImageStore(tmp, cfg={"enabled": True, "nsfw": {"enabled": True, "threshold": 0.5}})
+
+    def _png(name, color):
+        # 归档只按内容寻址读字节，不解析图像；写固定头+色值即可，免依赖 Pillow
+        p = tmp / name
+        p.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(color) * 64)
+        return str(p)
+
+    def _last():
+        conn = st._conn_get()
+        return conn.execute(
+            "SELECT review_status, review_auto, review_level FROM images ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+
+    st.archive_image(_png("auto_nsfw.png", (200, 30, 60)), source=SRC_GEN,
+                     nsfw_pre=(True, 0.9, True), remote_expected=True)
+    r = _last()
+    check("auto 无远程：本地 NSFW → review_status=2", r and r[0] == 2, r)
+    check("auto 无远程：review_auto=1", r and r[1] == 1, r)
+    check("auto 无远程：review_level=explicit", r and r[2] == "explicit", r)
+
+    st.archive_image(_png("auto_safe.png", (30, 200, 90)), source=SRC_GEN,
+                     nsfw_pre=(False, 0.1, True), remote_expected=True)
+    r = _last()
+    check("auto 无远程：本地安全 → review_status=1", r and r[0] == 1, r)
+    check("auto 无远程：review_level=safe", r and r[2] == "safe", r)
+
+    st.archive_image(_png("remote_review.png", (30, 90, 200)), source=SRC_GEN,
+                     nsfw_pre=(False, 0.1, True), remote_expected=True,
+                     remote_nsfw={"available": True, "level": "review", "action": "review", "score": 0.5})
+    r = _last()
+    check("远程 review 仍待人工 review_status=0", r and r[0] == 0, r)
+    check("远程 review 不自动裁决", r and r[1] == 0, r)
+
+
 if __name__ == "__main__":
     test_schema_default_local()
     test_verdict_default_local()
     test_verdict_modes()
+    test_no_pending_branch()
+    test_archive_auto_fallback_local()
     test_db_columns_default_null()
     print("RESULT: nsfw_remote_mode OK")

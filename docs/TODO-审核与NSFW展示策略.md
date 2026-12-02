@@ -18,7 +18,7 @@
   - 远程可用 → `action` 映射（review→0 待人工 / block→2 / allow→1，auto=1），
     nsfw-check 的 REVIEW_POLICY 已把 safe+diverge 视作中间带（action=review），
     插件只消费 action，**不再实现 §2.2 的本地 0.35/0.8 双阈值**（策略单一来源在 nsfw-check，/config 可热调）；
-  - auto 模式远程不可用 → 0 待人工（§5.3 降级口径，新增 `remote_expected` 参数区分）；
+  - auto 模式远程不可用/未注入（v8.14.8 改）→ 回退本地结论按 nsfw 位自动裁决 1/2，与 local 同口径（`remote_expected` 参数仅保留诊断/日志用）；
   - 纯 local 模式 → 本地结论按 nsfw 位自动裁决 1/2（与迁移口径一致，展示行为不变）。
 - **存量迁移（§6.4）**：`review_status IS NULL` 的旧图按旧 nsfw 位标已审核（幂等，启动时执行）。
 - **展示策略（§6）**：图库 `search()` 加 `only_reviewed`（内嵌/独立两通道默认只展示已审核，
@@ -107,9 +107,9 @@ LOW ~ HIGH(0.35~0.8)     → 进 人工复核 (review_status=0)，不自动定�
 
 ### 2.4 最终真值收敛（写回 `images.nsfw` / `nsfw_blur`）
 
-优先级：**人工结论（`review_status` 且非 auto） > 远程自动判定 > 本地分**（本方案不采用本地兜底判定）。
+优先级：**人工结论（`review_status` 且非 auto） > 远程自动判定 > 本地分**（本地分在远程可用时仅作参考/分歧预警；远程不可用时回退为裁决依据，v8.14.8 决策变更）。
 - 人工复核后：结论为最终真相，覆盖机器。
-- 未审核时：展示/过滤使用远程 `level`（自动安全/自动 NSFW），待复核的不展示。
+- 未审核时：展示/过滤使用远程 `level`（自动安全/自动 NSFW）；远程无结论时用本地分。待复核的不展示。
 
 ---
 
@@ -158,7 +158,7 @@ nsfw:
 
 1. **双分数采集**：本地 `get_detector().detect()` → `nsfw_local_score`；远程（若启用且 `/healthz` OK）`POST /detect` → `nsfw_remote_score` + `nsfw_remote_level`。
 2. 按 §2.2 / §2.3 定 `review_status`(auto) / `review_level` / `diverge` 写回 `images`。
-3. **降级（已定）**：远程不可用 / 未配置 / 超时 → 标记 `review_status=0`（待复核），**不回退**本地 OpenNSFW 单模型判定（避免远程不可信时瞎判）。本地分仍存作参考。
+3. **降级（v8.14.8 改）**：远程不可用 / 未配置 / 超时 → **回退**本地 OpenNSFW 判定，按 `nsfw` 位标 `review_status=1/2`（`review_auto=1`），与纯 local 模式同口径；不再一律卡待复核。旧口径（v8.13.0~v8.14.7）是卡 `review_status=0`、不按本地分放行，实测远程服务没开时整批图进复核队列、图库看不到，故改回本地兜底。仅当远程**确实给出** `review` 结论时才标待人工复核。
 4. 保持现有"依赖缺失不阻塞主流程"降级风格。
 
 ---
@@ -270,8 +270,8 @@ WHERE review_status = 0;
 
 1. 检测方式：CLIP ViT-L/14 零样本（非微调头），只用 `openai/clip-vit-large-patch14` + `transformers`（部署见 `nsfw-detection-service.md`）。
 2. 服务形态：出图服务器上手动运行的独立程序；插件端可配置远程地址，默认 `http://localhost:8890`。
-3. 主判定位：远程 CLIP 为主判；本地 OpenNSFW **仅参考/分歧预警**，**不参与任何放行/判定门槛**（本地不准才换强模型）。
-4. 降级策略：远程不可用/未配置/超时 → 标 `review_status=0`（待复核），不回退本地 OpenNSFW 单模型判定。
+3. 主判定位：远程 CLIP 为主判；远程可用时本地 OpenNSFW **仅参考/分歧预警**（本地不准才换强模型）；远程不可用时本地回退为判定依据（v8.14.8 决策变更）。
+4. 降级策略（v8.14.8 改）：远程不可用/未配置/超时 → 回退本地 OpenNSFW 单模型判定，`review_status=1/2` 自动裁决，与 local 一致；不再标 `review_status=0`。远程给出 `review` 时仍卡人工复核。
 5. 三级自动判定：远程 `score<0.35` 自动安全；`0.35~0.8` 进复核；`≥0.8` 自动 NSFW（可人工推翻）。阈值 `low=0.35 / high=0.8`（已定）。
 6. 分歧：本地/远程分差 `>0.3` → `diverge=1`，强制进复核。
 7. 双分数存储：`nsfw_local_score` + `nsfw_remote_score` 都存，互不覆盖。

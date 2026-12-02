@@ -7481,9 +7481,9 @@ class ComfyUIDrawPlugin(Star):
         return None
 
     def _nsfw_remote_expected(self) -> bool:
-        """remote_mode 是否处于 auto（远程判定预期启用）。归档时区分
-        「本地模式」与「auto 但远程不可用」：后者按 TODO §5.3 卡待人工复核，
-        不按本地分自动放行。"""
+        """remote_mode 是否处于 auto（远程判定预期启用）。归档时仅用于诊断：
+        远程实际给不出结论时按本地分回退自动裁决（与 local 同口径，v8.14.8
+        起不再卡待人工复核）。"""
         try:
             return str(self._cfg("gallery.nsfw.remote_mode", "local") or "local").lower() == "auto"
         except Exception:
@@ -7613,9 +7613,9 @@ class ComfyUIDrawPlugin(Star):
 
         映射：level=nsfw 或 action=block → 拦截；其余放行（review 交给图库人工复核）。
         例外：level=unavailable（远程在但没判成，推理失败/超时）→ 返回 None，
-        由 _detect_nsfw 回落本地检测——与服务停机同口径（发送闸回落本地、
-        归档侧由 remote_nsfw 的 action=review 卡待人工），避免推理故障期间
-        群聊生图被全部拦停。
+        由 _detect_nsfw 回落本地检测——与服务停机同口径（发送闸与归档都回退
+        本地分自动裁决，v8.14.8 起归档不再卡待人工），避免推理故障期间
+        群聊生图被全部拦停或图库全进复核队列。
         """
         try:
             level = str(remote.get("level") or "")
