@@ -4,6 +4,20 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.15.1（基础工作流封面看不了大图；C 站抓取把名字改成了模型标题）
+
+**现象**：基础工作流卡片上的封面只能点开「上传封面」编辑器，没有看大图的入口；编辑弹窗里填了 C 站链接点「抓取」，工作流名称被替换成 C 站模型标题，保存后出图指令 / 工作流引用跟着失效。
+
+**根因**：
+1. `BaseWorkflowsView.vue` 的封面容器 `@click` 直接绑 `openCover(w)`，只弹 `CoverEditor`（替换封面）；整页没有挂载 `ItemViewer` / `ImageViewer`。对照「工作流」「LoRA」页都有点封面看大图的能力，基础工作流页漏了。
+2. `fetchInfo()` 第 466 行 `if (d.title) editForm.value.name = d.title;`——后端 `baseworkflows/fetch` 本来**不写库**（只下载封面到 `basemodel_assets/` 并返回 title/description/image），是前端把 C 站标题塞进了名称字段，随后点「保存」经 `baseworkflows/meta` 白名单落到 `base_workflows.name`。
+
+**修复**：
+- `BaseWorkflowsView.vue`：有封面的卡片点击改走 `openImage(w)` 看大图；无封面仍走上传编辑器，操作区「上传封面」按钮不变。挂载 `ItemViewer`，左右箭头可在全部基础工作流封面间切换；大图右侧展示名称 / 类型 / 底模 / 模型 / 原始文件 / 封面文件 / 解析状态 / 描述 / C 站链接。
+- `ItemViewer.vue`：`applyItem()` 识别 `bm:` 前缀，改走 `basemodels/image` 取 `basemodel_assets/` 里的原图；无前缀仍走 `lora/image`，「工作流」「LoRA」两页行为不变。这与 `v-cover-lazy` 的前缀口径一致，不需要把封面复制进 `lora_assets/`。
+- `fetchInfo()`：删掉 `editForm.value.name = d.title`，抓取只补封面 / C 站链接 / 描述；C 站标题改在成功提示里展示供人工参考，名称字段保持原值。后端与存储层零改动。
+- `tests/test_baseworkflow_meta.py`：新增守卫——`fetchInfo` 函数体不得出现 `editForm.value.name` 或 `updates.name`，且卡片大图入口 / `bm:` 前缀 / ItemViewer 的 `basemodels/image` 分支必须存在。
+
 ## v8.15.0（老 Pillow 打不开 avif，转码会静默回退）
 
 > 按本仓库进位约定，Z 到 10 进位为 Y+1，故 v8.14.9 之后直接到 v8.15.0，不出现 v8.14.10。

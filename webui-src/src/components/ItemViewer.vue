@@ -105,7 +105,11 @@ function applyItem(fname?: string, title?: string, fields?: ItemViewerField[]) {
   if (fname) {
     resolvedSrc.value = "";
     // v6.1.3：大图查看器拉**原图**（此前拿的是 640px 缩略图，放大后发糊）
-    apiGet("lora/image", { name: fname, size: "orig" })
+    // v8.15.1：`bm:` 前缀 = 基础工作流/底模封面（basemodel_assets/），走
+    // basemodels/image；无前缀仍是 lora_assets/，保持原有调用方行为不变。
+    const isBm = fname.startsWith("bm:");
+    const name = isBm ? fname.slice(3) : fname;
+    apiGet(isBm ? "basemodels/image" : "lora/image", { name, size: "orig" })
       .then((d: any) => { resolvedSrc.value = d?.url || ""; })
       .catch(() => { resolvedSrc.value = ""; });
   } else {

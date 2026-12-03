@@ -25,7 +25,7 @@
             @dragover.prevent="coverDragId = w.id"
             @dragleave.prevent="coverDragId = -1"
             @drop.prevent="onDropCover(w, $event)"
-            @click="openCover(w)"
+            @click="w.image ? openImage(w) : openCover(w)"
           >
             <img v-if="w.image" v-cover-lazy="'bm:' + w.image" alt="" loading="lazy" />
             <div v-else class="cover-empty">无封面（点击上传 / 拖图到此）</div>
@@ -66,6 +66,9 @@
     </n-spin>
 
     <CoverEditor v-model:show="coverShow" title="设置基础工作流封面" scope="bm" @confirm="onCoverConfirm" />
+
+    <!-- 封面大图（v8.15.1）：左侧原图 + 右侧字段，左右箭头在多张封面间切换 -->
+    <ItemViewer v-model:show="previewShow" :images="coverImages" :index="coverIndex" @nav="onCoverNav" />
 
     <!-- 上传弹窗 -->
     <n-modal v-model:show="uploadShow" preset="card" title="上传基础工作流" class="bw-modal" :bordered="false">
@@ -199,6 +202,7 @@ import { apiGet, apiPost } from "@/api/bridge";
 import { useDevice } from "@/composables/useDevice";
 import { useCover } from "@/composables/useCover";
 import CoverEditor from "@/components/CoverEditor.vue";
+import ItemViewer, { type ItemViewerField } from "@/components/ItemViewer.vue";
 
 const message = useMessage();
 const dialog = useDialog();
@@ -463,12 +467,15 @@ async function fetchInfo() {
   fetching.value = true;
   try {
     const d = await apiPost("baseworkflows/fetch", { url }, { timeout: 60000 });
-    if (d.title) editForm.value.name = d.title;
+    // v8.15.1：抓取只补封面 / C 站链接 / 描述，绝不改 name。name 是出图指令与
+    // 工作流引用的标识，被 C 站标题覆盖会让既有引用失效；标题只在提示里展示。
     if (d.description) editForm.value.description = d.description;
     const updates: Record<string, any> = { civitai_url: url };
     if (d.image) updates.image = d.image;
     await apiPost("baseworkflows/meta", { id: editTarget.id, ...updates });
-    message.success("抓取完成（封面已保存）");
+    message.success(d.title
+      ? `抓取完成（封面/描述已保存，名称未改动；C 站标题：${d.title}）`
+      : "抓取完成（封面/描述已保存，名称未改动）");
     await load();
   } catch (e: any) {
     message.error(e?.message || "抓取失败");
@@ -529,6 +536,43 @@ async function openDetail(w: any) {
   } finally {
     detailLoading.value = false;
   }
+}
+
+// ---- 封面大图查看（v8.15.1）----
+// 基础工作流封面在 basemodel_assets/，ItemViewer 靠 bm: 前缀改走 basemodels/image；
+// 卡片点有封面的图看大图，无封面时仍走上传编辑器，操作区「上传封面」按钮不变。
+const previewShow = ref(false);
+const coverImages = ref<{ fname: string; title: string; fields: ItemViewerField[] }[]>([]);
+const coverIndex = ref(0);
+
+function buildCover(w: any): { fname: string; title: string; fields: ItemViewerField[] } {
+  const fields: ItemViewerField[] = [
+    { key: "名称", value: w.name || "—" },
+    { key: "类型", value: typeLabel(w.roles?.kind) },
+    { key: "底模", value: w.basemodel_name || "未关联" },
+    { key: "模型", value: w.roles?.model_file || w.roles?.model_class || "未识别" },
+    { key: "原始文件", value: w.file_name || "—" },
+    { key: "封面文件", value: w.image || "—" },
+    { key: "解析", value: w.parse_ok ? "通过" : `失败：${w.parse_msg || "—"}` },
+    { key: "描述", value: w.description || "—" },
+  ];
+  if (w.civitai_url) fields.push({ key: "C 站", value: w.civitai_url, href: w.civitai_url });
+  return { fname: w.image ? "bm:" + w.image : "", title: w.name || "", fields };
+}
+
+function openImage(w: any) {
+  if (!w.image) { message.warning("该工作流暂无封面"); return; }
+  const idx = items.value.findIndex((x: any) => x.id === w.id);
+  coverImages.value = items.value.map(buildCover);
+  coverIndex.value = Math.max(0, idx);
+  previewShow.value = true;
+}
+
+// 左右切换（边界由 ItemViewer 禁用箭头 + 此处 clamp 双重保护）
+function onCoverNav(delta: number) {
+  const ni = coverIndex.value + delta;
+  if (ni < 0 || ni >= coverImages.value.length) return;
+  coverIndex.value = ni;
 }
 
 // ---- 封面（点击弹编辑器 / 直接拖图到卡片） ----
