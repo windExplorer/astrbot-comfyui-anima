@@ -2314,7 +2314,8 @@ class ImageStore:
         try:
             mime = {
                 "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
-                "webp": "image/webp", "gif": "image/gif",
+                "webp": "image/webp", "gif": "image/gif", "bmp": "image/bmp",
+                "avif": "image/avif",  # v8.14.9：后缀字段新增展示，MIME 也要对上
             }.get((ext or "png").lower(), "image/png")
             b64 = base64.b64encode(Path(p).read_bytes()).decode("ascii")
             return f"data:{mime};base64,{b64}"

@@ -194,6 +194,65 @@ try:
 except ImportError:  # pragma: no cover - 环境无 Pillow 时降级（不读像素尺寸）
     _PILImage = None
 
+def _sniff_image_ext(data: bytes, fallback: str = ".png") -> str:
+    """按魔数识别图片真实格式（返回带点小写后缀）；识别不出用 fallback。
+
+    第三方平台有时把 avif 字节直接返回、落盘却硬编码 .png，导致后缀与内容
+    不符、后续按后缀判断是否转码时漏掉。下载后立即嗅探一次即可根治。
+    """
+    b = bytes(data[:16]) if data else b""
+    if b.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if b.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return ".webp"
+    if b[:2] == b"BM":
+        return ".bmp"
+    # ISO BMFF：ftyp 后紧跟的 major brand 决定是 avif 还是 heic
+    if b[4:8] == b"ftyp" and b[8:12] in (
+        b"avif", b"avis", b"mif1", b"msf1", b"heic", b"heix", b"hevc", b"hevx",
+    ):
+        return ".avif"
+    return fallback
+
+
+# ---------------------------------------------------------------------- #
+# 发图格式兼容（v8.14.9）
+#
+# QQ 的图片上传通道（NapCat highway / QQ 官方机器人富媒体接口）只接受
+# jpg / png / gif / webp / bmp，AVIF 会被服务端拒收并报
+# `highway upload error_code=921`（cmdId=1004），表现为「图没发出来」。
+# 这里统一在【发送前】把 avif 转成 png 临时副本：图库归档仍保留原始 avif，
+# 大图信息里的「后缀」也仍是真实格式，便于追溯是哪张图出了问题。
+# WebP 保持原有开关语义（convert_webp_to_png），不影响既有行为。
+# ---------------------------------------------------------------------- #
+def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False) -> str:
+    """返回可安全发给 QQ 的图片路径；失败一律回退原图，不中断发图。"""
+    p = str(path or "")
+    if not p or _PILImage is None:
+        return p
+    ext = os.path.splitext(p)[1].lower()
+    if ext != ".avif" and not (convert_webp and ext == ".webp"):
+        return p
+    try:
+        with _PILImage.open(p) as _im:
+            _out = Path(temp_dir) / f"{uuid.uuid4().hex}.png"
+            # 保留 alpha（AVIF 常见透明通道），其余用 RGB 减小体积
+            _mode = "RGBA" if ("A" in _im.getbands() or "transparency" in _im.info) else "RGB"
+            _im.convert(_mode).save(_out, "PNG")
+        logger.info(f"【发图】 {ext} 不受 QQ 支持，已转 png 临时副本: {_out}")
+        return str(_out)
+    except Exception as _e:
+        _hint = (
+            "（Pillow 需 >=11.3.0 才内置 AVIF 解码；请升级 Pillow 或装 pillow-avif-plugin）"
+            if ext == ".avif" else ""
+        )
+        logger.warning(f"【发图】 {ext} 转 png 失败，尝试原图发送: {_e}{_hint}")
+        return p
+
 # ---------------------------------------------------------------------- #
 # 尺寸档位（v7.0.18）
 #
@@ -6536,7 +6595,7 @@ class ComfyUIDrawPlugin(Star):
             try:
                 await self._send_image_with_recall(
                     event,
-                    MessageChain(self._maybe_at_prefix(event, [Image.fromFileSystem(p)])),
+                    MessageChain(self._maybe_at_prefix(event, [self._img(p)])),
                 )
             except Exception as e:
                 logger.warning(f"【出图·合并】 补发图片失败: {e}")
@@ -6587,6 +6646,22 @@ class ComfyUIDrawPlugin(Star):
             )
         except Exception as e:
             logger.debug(f"【出图·发送】 日志输出失败（忽略）: {e}")
+
+    def _img(self, path) -> Image:
+        """构造发图组件前的统一入口：avif（以及按需 webp）先转 png 临时副本。"""
+        return Image.fromFileSystem(
+            _sendable_image_path(
+                path, self.temp_dir,
+                convert_webp=self._cfg("convert_webp_to_png", False),
+            )
+        )
+
+    def _sendable_path(self, path) -> str:
+        """同 _img，但只拿转换后的路径（供外部插件 / 结果上报使用）。"""
+        return _sendable_image_path(
+            path, self.temp_dir,
+            convert_webp=self._cfg("convert_webp_to_png", False),
+        )
 
     async def _send_image_with_recall(self, event, chain) -> None:
         """出图发送统一入口：不需要自动撤回时等价于 event.send；需要时登记定时撤回。"""
@@ -7956,11 +8031,13 @@ class ComfyUIDrawPlugin(Star):
 
         _ok_sent = False
         for data in images:
-            tmp_path = self.temp_dir / f"{uuid.uuid4().hex}.png"
+            # v8.14.9：平台可能直接返回 avif 字节，按魔数定后缀，避免
+            # 内容 avif / 文件名 .png 的错位（否则按后缀转码会漏掉）。
+            tmp_path = self.temp_dir / f"{uuid.uuid4().hex}{_sniff_image_ext(data)}"
             with open(tmp_path, "wb") as f:
                 f.write(data)
             img_path = str(tmp_path)
-            _send_img_path = img_path
+            _send_img_path = self._sendable_path(img_path)
 
             # NSFW 检测：只跑一次（线程池），结果同时供归档打标与群聊拦截复用。
             _nsfw_pre = None
@@ -8062,7 +8139,9 @@ class ComfyUIDrawPlugin(Star):
                     )
                     if _final:
                         img_path = _final
-                        _send_img_path = _final
+                    # v8.14.9：归档后 img_path 指向 gallery/ 里的原始 avif，
+                    # 发送路径必须重新按 QQ 可发送格式转换一次。
+                    _send_img_path = self._sendable_path(img_path)
                 except Exception as _ge:
                     logger.warning(f"【图库】 平台图归档失败（不影响发送）: {_ge}")
 
@@ -8104,7 +8183,7 @@ class ComfyUIDrawPlugin(Star):
             if _cap_text:
                 _cap_result = event.chain_result(
                     self._maybe_at_prefix(
-                        event, [Plain(text=_cap_text), Image.fromFileSystem(_send_img_path)]
+                        event, [Plain(text=_cap_text), self._img(_send_img_path)]
                     )
                 )
                 try:
@@ -8119,7 +8198,7 @@ class ComfyUIDrawPlugin(Star):
                 self._mark_draw_sent(event)
                 self._log_draw_send(event, has_text=False)
                 yield event.chain_result(
-                    self._maybe_at_prefix(event, [Image.fromFileSystem(_send_img_path)])
+                    self._maybe_at_prefix(event, [self._img(_send_img_path)])
                 ), _send_img_path
 
         # 出图结果卡（平台，v7.3.0）：与 ComfyUI 链路同构——结果信息给卡片。
@@ -10358,7 +10437,8 @@ class ComfyUIDrawPlugin(Star):
                     except Exception as e:
                         await self._send(event, self._friendly_error(e, "下载图片"))
                         continue
-                    suffix = os.path.splitext(img["filename"])[1] or ".png"
+                    # 文件名后缀可能被 ComfyUI 节点改写，以魔数为准（v8.14.9）
+                    suffix = _sniff_image_ext(data, os.path.splitext(img["filename"])[1] or ".png")
                     tmp_path = self.temp_dir / f"{uuid.uuid4().hex}{suffix}"
                     with open(tmp_path, "wb") as f:
                         f.write(data)
@@ -10482,22 +10562,10 @@ class ComfyUIDrawPlugin(Star):
                     # 仅保留最近 5 张，避免无限增长
                     if len(bucket) > 5:
                         g_last_generated[_gkey] = bucket[-5:]
-                    # webp 兼容：ComfyUI 输出常为 webp，而部分适配器（onebot/QQ 等）
-                    # 在 Agent 工具场景下对 webp 内联推送失败，会被 AstrBot 转成
-                    # `<pc_history_media ...>` 占位、图片丢失。可配置 convert_webp_to_png
-                    # 在发送前用 Pillow 转一个 png 临时副本用于 event.send / 伴侣发图；
-                    # 归档仍保留原 webp（内容寻址不变），图生图兜底缓存也用原 webp。
-                    # 默认关闭（关闭时直接用原图发送）。
-                    _send_img_path = img_path
-                    if self._cfg("convert_webp_to_png", False) and _PILImage is not None and str(img_path).lower().endswith(".webp"):
-                        try:
-                            with _PILImage.open(img_path) as _im:
-                                _png_tmp = self.temp_dir / f"{uuid.uuid4().hex}.png"
-                                _im.convert("RGB").save(_png_tmp, "PNG")
-                                _send_img_path = str(_png_tmp)
-                                logger.info(f"【出图·成功】 webp 已转 png 发送副本: {_send_img_path}")
-                        except Exception as _e:
-                            logger.warning(f"【出图·成功】 webp 转 png 发送副本失败（用原图发送）: {_e}")
+                    # v8.14.9：avif 恒定转 png（QQ 不支持，highway 报 921）；
+                    # webp 仍按 convert_webp_to_png 配置。归档原图与图生图兜底缓存
+                    # 都用原路径，只把发送副本换成 png。
+                    _send_img_path = self._sendable_path(img_path)
                     # LLM 工具 llm_draw 额外用本地路径拼 JSON 返回（供伴侣插件解析为图片）。
                     # NSFW 护栏（群聊）：生图后发送前对结果图做 NSFW 检测，
                     # 群聊场景一律拦截（检测不通过或检测不可用均拦截），私聊放行。
@@ -10582,7 +10650,7 @@ class ComfyUIDrawPlugin(Star):
                             _cap_result = event.chain_result(
                                 self._maybe_at_prefix(
                                     event,
-                                    [Plain(text=_cap_text), Image.fromFileSystem(_send_img_path)],
+                                    [Plain(text=_cap_text), self._img(_send_img_path)],
                                 )
                             )
                             # ★必须显式关闭「文本转图片」：AstrBot 的 t2i 装饰阶段在
@@ -10602,7 +10670,7 @@ class ComfyUIDrawPlugin(Star):
                             self._mark_draw_sent(event)
                             self._log_draw_send(event, has_text=False)
                             yield event.chain_result(
-                                self._maybe_at_prefix(event, [Image.fromFileSystem(_send_img_path)])
+                                self._maybe_at_prefix(event, [self._img(_send_img_path)])
                             ), _send_img_path
 
                     # 出图成功业务日志（仅成功发送时打印用户信息，被 NSFW 拦截的图不发）
@@ -11655,7 +11723,7 @@ class ComfyUIDrawPlugin(Star):
                 except Exception as e:
                     await self._send(event, self._friendly_error(e, "下载放大结果"))
                     continue
-                suffix = os.path.splitext(img["filename"])[1] or ".png"
+                suffix = _sniff_image_ext(data, os.path.splitext(img["filename"])[1] or ".png")
                 tmp_path = self.temp_dir / f"{uuid.uuid4().hex}{suffix}"
                 with open(tmp_path, "wb") as f:
                     f.write(data)
@@ -11760,7 +11828,7 @@ class ComfyUIDrawPlugin(Star):
                     await self._send_image_with_recall(
                         event,
                         MessageChain(
-                            self._maybe_at_prefix(event, [Image.fromFileSystem(_send_path)])
+                            self._maybe_at_prefix(event, [self._img(_send_path)])
                         ),
                     )
                 except Exception as e:
@@ -12385,7 +12453,7 @@ class ComfyUIDrawPlugin(Star):
                 except Exception as e:
                     await self._send(event, self._friendly_error(e, "下载抠图结果"))
                     continue
-                suffix = os.path.splitext(img["filename"])[1] or ".png"
+                suffix = _sniff_image_ext(data, os.path.splitext(img["filename"])[1] or ".png")
                 tmp_path = self.temp_dir / f"{uuid.uuid4().hex}{suffix}"
                 with open(tmp_path, "wb") as f:
                     f.write(data)
@@ -12487,7 +12555,7 @@ class ComfyUIDrawPlugin(Star):
                     await self._send_image_with_recall(
                         event,
                         MessageChain(
-                            self._maybe_at_prefix(event, [Image.fromFileSystem(_send_path)])
+                            self._maybe_at_prefix(event, [self._img(_send_path)])
                         ),
                     )
                 except Exception as e:
@@ -15028,7 +15096,8 @@ class ComfyUIDrawPlugin(Star):
             # 必须包成 MessageChain 再 send：AstrBot 新版 event.send 期望消息链，
             # 直接传裸 Image 组件在 comfyui_gallery 工具场景会报
             # "'Image' object has no attribute 'chain'"。
-            await event.send(MessageChain([Image(file=path)]))
+            # v8.14.9：图库里历史 avif 图走这里也要转 png，否则 QQ highway 报 921。
+            await event.send(MessageChain([self._img(path)]))
             self.gallery.send(sha)
             return True
         except Exception as _e:
@@ -18773,7 +18842,7 @@ class ComfyUIDrawPlugin(Star):
                     try:
                         await self._send_image_with_recall(
                             event,
-                            MessageChain(self._maybe_at_prefix(event, [Image.fromFileSystem(p)])),
+                            MessageChain(self._maybe_at_prefix(event, [self._img(p)])),
                         )
                     except Exception as _e:
                         logger.warning(f"【出图·合并】 流式场景补发图片失败: {_e}")
@@ -18781,7 +18850,7 @@ class ComfyUIDrawPlugin(Star):
             comps = list(getattr(result, "chain", None) or []) if result is not None else []
             keep = [c for c in comps if isinstance(c, Plain)]
             merged = self._maybe_at_prefix(
-                event, keep + [Image.fromFileSystem(p) for p in paths]
+                event, keep + [self._img(p) for p in paths]
             )
             if result is None:
                 result = event.chain_result(merged)
@@ -18806,7 +18875,7 @@ class ComfyUIDrawPlugin(Star):
                 try:
                     await self._send_image_with_recall(
                         event,
-                        MessageChain(self._maybe_at_prefix(event, [Image.fromFileSystem(p)])),
+                        MessageChain(self._maybe_at_prefix(event, [self._img(p)])),
                     )
                 except Exception as _e:
                     logger.warning(f"【出图·合并】 合并失败后补发图片也失败: {_e}")

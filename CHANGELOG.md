@@ -4,6 +4,36 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.15.0（老 Pillow 打不开 avif，转码会静默回退）
+
+> 按本仓库进位约定，Z 到 10 进位为 Y+1，故 v8.14.9 之后直接到 v8.15.0，不出现 v8.14.10。
+
+**现象**：v8.14.9 的 avif→png 转码依赖 Pillow 解码；Pillow 11.3.0 以前没有内置 AVIF 支持，`Image.open()` 会抛 `UnidentifiedImageError`，被 catch 后回退原图，QQ 那边依旧报 921——看起来像修复没生效。
+
+**根因**：`requirements.txt` 写的是 `Pillow>=10.0.0`，旧环境不会自动升到带 AVIF 解码的版本。
+
+**修复**：
+- `requirements.txt`：Pillow 下限提到 `11.3.0`（该版本起内置 AVIF 解码）。
+- `main.py`：转码失败日志补明确指引（升级 Pillow 或装 `pillow-avif-plugin`），避免再排查成「转码逻辑没跑」。
+
+**口径**：v8.14.9 的 zip 已保留在 `dist/`，请安装本版；两版代码差异仅上述依赖下限与告警文案。
+
+## v8.14.9（出图是 avif 发不到 QQ；大图信息补上文件后缀）
+
+**现象**：出图改为 avif 后，图能在 WebUI 图库里看到、但发不到 QQ 群。AstrBot 报 `respond.stage:400 Failed to send the message chain`，底层是 `ActionFailed retcode=100 wording='highway upload error_code=921 (cmdId=1004 ... fileMd5=...)'`。同样的图在私聊、图库预览里都正常，只有走 OneBot highway 上传时失败。
+
+**根因**：QQ 的图片上传通道不接受 AVIF。QQ 官方机器人富媒体接口明确只列 `jpg/png/gif/webp/bmp`；NapCat 走 QQNT 的 highway 上传 avif 时服务端直接拒收（921）。插件此前完全没有格式转换：`convert_webp_to_png` 只管 webp，默认还关闭；而且平台链路把下载到的字节硬编码存成 `.png`——若平台真返回 avif，就是「内容是 avif、后缀是 png」，按后缀判断转码也会漏。所以 avif 一路原样送到 QQ，必失败。
+
+**修复**：
+- `main.py` 新增模块级 `_sniff_image_ext()`：下载后按魔数识别真实格式（`ftyp` 后 8:12 为 `avif/avis/mif1/...` 即 avif），ComfyUI 三处下载点与平台一处都改用它定后缀，杜绝「avif 字节 + .png 文件名」的错位。
+- `main.py` 新增 `_sendable_image_path()` 与 `self._img()` / `self._sendable_path()`：发送前 avif **恒定**转 png 临时副本（保留 alpha），webp 仍按 `convert_webp_to_png` 开关。转换失败回退原图，不中断出图；图库归档与图生图兜底缓存仍用原 avif 路径，内容寻址不变。
+- 所有可能携带成品图的发送点统一改走 `self._img()`：出图主链路、平台出图、放大、抠图、图库取图（历史 avif 图同样被兜住）、合并暂存补发；外部插件调用拿到的 `_send_img_path` 也是转换后的可发送路径。
+- `webui-src/src/components/ImageViewer.vue`：大图信息面板在「类型」下方新增「后缀」一行（显示 `.avif` / `.png` 等），并让「下载原图」按 MIME 正确命名 avif 文件；`ViewerImage` 接口补 `ext`。后端零改动——`image_store._row_to_dict()` 本来就输出 `ext`，`gallery/image?meta=1` 已透传。
+- `image_store.py`：缩略图 MIME 映射补 `avif` / `bmp`（此前 avif 会伪装成 `image/png`）；`_conf_schema.json` 的 webp 开关 hint 说明 avif 不受该开关影响、一律自动转换。
+- 新增 `tests/test_avif_sendable.py`（ast 摘函数，本地无需 astrbot）：魔数识别、avif 转 png、归档原图不被改写、webp 开关语义、png 原样发送，全过；`py_compile` 与 `self_methods_defined` / `module_lists` / 既有自检无回归。
+
+**口径**：这是发送侧兼容，不改变用户的出图格式设置——图库里仍是 avif 原图（新「后缀」字段可直接看到），只在发给 QQ 的那一刻生成 png 临时副本（落在 `temp/`，受 `keep_temp_hours` 清理）。
+
 ## v8.14.8（远程检测没开，本地兜底也不生效；图全进「待人工复核」）
 
 **现象**：`gallery.nsfw.remote_mode=auto` 但 nsfw-check/TaskHub 没部署（history 里没有 `nsfw` 注入）时，出图照常发（发送闸确实回退了本地），但图库 / 分享站里看不到这些图——归档全被标成 `review_status=0` 待人工复核，聊天侧召回的编号空间也把它们排除了。看起来就是「远程没开，本地检测也没跑」。

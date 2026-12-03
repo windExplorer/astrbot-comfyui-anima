@@ -63,6 +63,7 @@
               <code class="iv-sha" :title="fullSha ? '点击复制' : ''" @click="copySha">{{ fullSha || "—" }}</code>
             </span></div>
             <div class="iv-row"><span class="k">类型</span><span class="v">{{ typeText }}</span></div>
+            <div v-if="item.ext" class="iv-row"><span class="k">后缀</span><span class="v">.{{ item.ext }}</span></div>
             <div v-if="item.nsfw != null" class="iv-row"><span class="k">NSFW</span><span class="v">
               {{ item.nsfw ? "是" : "否" }}<template v-if="item.nsfw_score != null && item.nsfw_score > 0">（{{ (item.nsfw_score * 100).toFixed(1) }}%）</template>
               <button class="iv-check" :disabled="checking" @click="onCheckNsfw">{{ item.nsfw_checked ? "重新检测" : "检测" }}</button>
@@ -188,6 +189,8 @@ interface ViewerImage {
   in_h?: number;
   /** v7.1.0：放大倍率说明，如「4×（4x-UltraSharp.pth）」 */
   upscale?: string;
+  /** 归档文件后缀（不含点），如 avif / png / webp */
+  ext?: string;
   size_bytes?: number;
   cost_sec?: number;
   created_at?: number | string;
@@ -411,6 +414,7 @@ function _extFromMime(mime: string): string {
   if (m === "image/webp") return "webp";
   if (m === "image/gif") return "gif";
   if (m === "image/bmp") return "bmp";
+  if (m === "image/avif") return "avif";
   return "jpg";
 }
 

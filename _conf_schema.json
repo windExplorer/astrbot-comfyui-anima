@@ -1221,8 +1221,8 @@
   },
   "convert_webp_to_png": {
     "type": "bool",
-    "description": "发送前把 webp 图片转成 png",
-    "hint": "部分适配器（onebot/QQ 等）在 Agent 工具场景下对 webp 图片内联推送失败，可能导致图片没发出来。开启后，出图发送前会用 Pillow 把 webp 转成 png 临时副本再发送（归档仍保留原 webp）。默认关闭。",
+    "description": "发送前把 webp 图片转成 png（avif 始终自动转换）",
+    "hint": "部分适配器（onebot/QQ 等）在 Agent 工具场景下对 webp 图片内联推送失败，可能导致图片没发出来。开启后，出图发送前会用 Pillow 把 webp 转成 png 临时副本再发送（归档仍保留原 webp）。默认关闭。注意：avif 不受此开关影响，QQ 不支持 avif（highway 上传报 921），v8.14.9 起发送前一律自动转 png 临时副本，图库归档仍保留原始 avif。",
     "default": false
   },
   "lora_keyword_auto": {
