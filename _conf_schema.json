@@ -69,6 +69,12 @@
             "hint": "在工作流与指令里都用这个名字引用，例如 --安魂曲。",
             "default": ""
           },
+          "enabled": {
+            "type": "bool",
+            "description": "启用（全局）",
+            "hint": "关闭后该 LoRA 全局停用：所有工作流（包括工作流里已关联的内置 LoRA）、原话点名、指令与工作台指定都不会加载；LoRA 库页面可多选批量启用/停用。旧配置没有此字段时视为启用。",
+            "default": true
+          },
           "lora_id": {
             "type": "string",
             "description": "稳定 ID（自动生成，请勿修改）",

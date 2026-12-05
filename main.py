@@ -582,6 +582,78 @@ def _merge_active_loras(
     return merged or None
 
 
+# --------------------------------------------------------------------------- #
+# 全局 LoRA 停用（v8.16.0）：库条目级 enabled 开关
+# --------------------------------------------------------------------------- #
+# 语义：config.loras[] 里 enabled=False 表示「全局停用」——所有工作流、原话点名、
+# 指令/LLM 显式指定、工作台勾选都不加载，并连内置 LoRA 节点一起真删。
+# 旧配置没有该字段 → 视为启用（bool(None) 会是 False，故统一用 `is not False` 判定）。
+_LORA_FILE_SUFFIX_RE = re.compile(r"\.(?:safetensors|ckpt|pt|bin)$", re.IGNORECASE)
+
+
+def _lora_name_key(value) -> str:
+    """LoRA 标识归一：去空白/小写/去模型文件扩展名，用于停用名单比对。"""
+    s = str(value or "").strip().lower()
+    return _LORA_FILE_SUFFIX_RE.sub("", s) if s else ""
+
+
+def _lora_is_enabled(item) -> bool:
+    """库条目的全局开关：缺字段/旧配置一律视为启用，只有显式关才停。"""
+    if not isinstance(item, dict):
+        return True
+    v = item.get("enabled", True)
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return v.strip().lower() not in ("0", "false", "no", "off", "关", "禁用")
+    return bool(v)
+
+
+def _disabled_lora_names(loras) -> set[str]:
+    """从全局 LoRA 库取出停用条目的所有可命中标识（小写）。
+
+    包含：名称、关键字（别名）、model_name（真实文件名）及其去扩展名形式。
+    这样工作流 loras_text 写别名、原话说关键字、内置节点写 .safetensors 文件名
+    时都能被同一个停用名单拦住，不必在每个入口各写一套匹配。
+    """
+    out: set[str] = set()
+    for item in loras or []:
+        if not isinstance(item, dict) or _lora_is_enabled(item):
+            continue
+        # 入参统一用 _lora_library() 的归一结果：keywords_list / aliases 已拆好词；
+        # 只收「名称 + 文件名 + 别名」，避免把泛化关键字误当成别的 LoRA 的停用标记。
+        keys = [item.get("name"), item.get("model_name")]
+        keys.extend(item.get("keywords_list") or [])
+        keys.extend(item.get("aliases") or [])
+        for key in keys:
+            raw = str(key or "").strip().lower()
+            if not raw:
+                continue
+            out.add(raw)
+            norm = _lora_name_key(raw)
+            if norm:
+                out.add(norm)
+    return out
+
+
+def _disabled_builtin_lora_nodes(builtin_loras, disabled_names) -> list[str]:
+    """工作流内置 LoRA 节点里，命中全局停用名单的节点 ID 列表。"""
+    off = {str(n or "").strip().lower() for n in (disabled_names or [])}
+    if not off:
+        return []
+    nodes: list[str] = []
+    for b in builtin_loras or []:
+        if not isinstance(b, dict):
+            continue
+        nid = str(b.get("node") or "").strip()
+        raw = str(b.get("name") or "").strip()
+        if not nid or not raw:
+            continue
+        if raw.lower() in off or _lora_name_key(raw) in off:
+            nodes.append(nid)
+    return nodes
+
+
 # 放大模型名里的倍率：`4x-UltraSharp.pth`（数字在前）或 `RealESRGAN_x2plus.pth`（x 在前）
 _UPSCALE_FACTOR_RE_A = re.compile(r"(?<![0-9.])(\d{1,2}(?:\.\d)?)\s*x", re.IGNORECASE)
 _UPSCALE_FACTOR_RE_B = re.compile(r"x\s*(\d{1,2}(?:\.\d)?)(?![0-9])", re.IGNORECASE)
@@ -2864,6 +2936,9 @@ class ComfyUIDrawPlugin(Star):
         self._check_lora_name_collisions(_lib_raw)
         for l in _lib_raw:
             item = dict(l)
+            # v8.16.0：全局开关归一到返回值——旧配置缺 enabled 视为启用，
+            # 下游（查库 / 工作台 / 触发词 / LLM 工具）统一看这一个字段。
+            item["enabled"] = _lora_is_enabled(l)
             name = (item.get("name") or "").strip()
             kws = (item.get("keywords") or "").strip()
             keywords_list = [
@@ -3045,6 +3120,10 @@ class ComfyUIDrawPlugin(Star):
                 nm = (l.get("name") or "").strip()
                 if not nm:
                     continue
+                # v8.16.0：全局停用的 LoRA 不参与原话自动启用（否则只是事后剔除，
+                # 还会因「最长优先」把同系列启用项一起挤掉）。
+                if not _lora_is_enabled(l):
+                    continue
                 if self._text_has_word(nm, raw_low):
                     hit[nm] = None
                     logger.info(f"【LoRA】 用户原话命中名称「{nm}」，自动启用")
@@ -3110,7 +3189,8 @@ class ComfyUIDrawPlugin(Star):
                         "model_only": bool(lib_l.get("model_only", True)),
                         "base_model": (lib_l.get("base_model") or "").strip() or (l.get("base_model") or "").strip(),
                         "weight": self._safe_lora_weight(l.get("weight", 1.0)),
-                        "enabled": bool(l.get("enabled", True)),  # 旧格式 loras 无 enabled → 默认启用（与 _parse_loras_text 一致）
+                        # v8.16.0：工作流开关 ∧ 全局库开关——库里停用则工作流写 1 也不加载
+                        "enabled": bool(l.get("enabled", True)) and _lora_is_enabled(lib_l),
                         "load_node": "",
                         "model_input": "lora_name",
                         "strength_model_input": "strength_model",
@@ -3134,7 +3214,8 @@ class ComfyUIDrawPlugin(Star):
                         "model_only": True,
                         "base_model": (l.get("base_model") or "").strip(),
                         "weight": self._safe_lora_weight(l.get("weight", 1.0)),
-                        "enabled": bool(l.get("enabled", True)),  # 旧格式 loras 无 enabled → 默认启用（与 _parse_loras_text 一致）
+                        # 库里没有条目：只有工作流开关说了算（旧格式默认启用）
+                        "enabled": bool(l.get("enabled", True)),
                         "load_node": "",
                         "model_input": "lora_name",
                         "strength_model_input": "strength_model",
@@ -8589,6 +8670,23 @@ class ComfyUIDrawPlugin(Star):
             # 让 LLM 看到真实结果，避免它凭「我填了 loras 参数」谎报用了 LoRA。
             stats.setdefault("lora_rejected", [])
             stats.setdefault("lora_enabled", [])
+        # v8.16.0：全局库停用项并入本次排除名单。放在最前面，后面角色触发词、
+        # 原话命中、显式指定、内置节点真删都读同一份名单，避免「节点不加载但
+        # 触发词还在 / LLM 传参把停用项捞回来」这类前后不一致。
+        try:
+            _off_all = _disabled_lora_names(self._lora_library())
+        except Exception as _e:
+            logger.warning(f"【LoRA】 读取全局停用名单失败（本次按未停用处理）: {_e}")
+            _off_all = set()
+        for _d in (disabled_loras or []):
+            _dk = str(_d or "").strip().lower()
+            if _dk:
+                _off_all.add(_dk)
+                if _lora_name_key(_dk):
+                    _off_all.add(_lora_name_key(_dk))
+        disabled_loras = sorted(_off_all)
+        if _off_all:
+            logger.info(f"【LoRA】 全局停用名单（本次不加载）: {disabled_loras}")
         # 备份原始提示词：后续可能被翻译/改写（动漫翻译、第三方改写），
         # 但「尺寸比例」触发需基于**用户原话**（竖版/横版/9:16 等词）——
         # v7.0.17：此前这里是 LLM 生成的 positive，英文自然语言描述里的
@@ -9652,6 +9750,26 @@ class ComfyUIDrawPlugin(Star):
             loras_cfg=loras_cfg, raw_hits=_raw_hits, lora_map=lora_map,
             disabled_loras=disabled_loras,
         )
+        # v8.16.0：按名字的精确排除之后，再按「库条目」复核一遍——工作流写别名、
+        # LLM 传简写、版本后缀归一都可能让停用项换个名字混进 active_map。
+        if active_map:
+            _off_in_map = []
+            for _nm in list(active_map):
+                try:
+                    _le, _how = self._lora_lookup((_nm or "").strip())
+                except Exception:
+                    _le = None
+                if _le and not _lora_is_enabled(_le):
+                    _off_in_map.append(_nm)
+                    active_map.pop(_nm, None)
+            if _off_in_map:
+                logger.info(f"【LoRA】 已全局停用的 LoRA 不加载: {_off_in_map}")
+                if not active_map:
+                    active_map = {}
+                if stats is not None:
+                    for _nm in _off_in_map:
+                        if not any(_nm in _rj for _rj in stats["lora_rejected"]):
+                            stats["lora_rejected"].append(f"{_nm}（全局已停用）")
         logger.info(f"LoRA active_map（本次实际请求启用）: {active_map}")
         # v7.6.2 可观测性：本次**没人点名**任何 LoRA，却因为「工作流默认启用项」带上了
         # （`/loraon` 或 WebUI 把某个角色 LoRA 设成了默认启用 → 之后**所有会话**用这个
@@ -9826,6 +9944,17 @@ class ComfyUIDrawPlugin(Star):
             model_only=True,
             protected_nodes=set(wf.get("_builtin_lora_nodes") or []),
         )
+        # v8.16.0：内置 LoRA 节点受 protected_nodes 保护，apply_loras 不会碰它们。
+        # 全局停用的条目若正是工作流自带 LoRA，在这里真删节点并重接上下游——
+        # 文件不加载、不占显存，也不会因文件缺失报错。
+        _off_builtin = _disabled_builtin_lora_nodes(
+            wf.get("_builtin_loras"), disabled_loras
+        )
+        if _off_builtin:
+            _protected_now = set(wf.get("_builtin_lora_nodes") or []) - set(_off_builtin)
+            workflow_builder._bypass_and_delete(prompt, _off_builtin)
+            wf["_builtin_lora_nodes"] = sorted(_protected_now)
+            logger.info(f"【LoRA】 工作流内置 LoRA 已按全局停用真删节点: {_off_builtin}")
         # 请求了但最终没生效的 LoRA：显式告警，便于排查「库里明明有却没用上」类问题
         # （常见原因：LLM 实际传的名字与库不一致、全局库缺该条、model_name 为空、注入锚点缺失）
         for _req in (lora_map or {}):
@@ -13000,6 +13129,8 @@ class ComfyUIDrawPlugin(Star):
             name = (l.get("name") or "").strip()
             if not name:
                 continue
+            if not _lora_is_enabled(l):
+                continue
             if cat and (l.get("category") or "").strip() != cat:
                 continue
             hits.append(name)
@@ -13034,6 +13165,8 @@ class ComfyUIDrawPlugin(Star):
         for l in lib:
             name = (l.get("name") or "").strip()
             if not name:
+                continue
+            if not _lora_is_enabled(l):
                 continue
             if self._lora_matches_wf(l, wf):
                 hits.append(name)
@@ -16416,9 +16549,17 @@ class ComfyUIDrawPlugin(Star):
                 _l, _how = self._lora_lookup(_q)
             except Exception:
                 _l = None
+            # v8.16.0：全局停用的 LoRA 不进角色触发词/形象锚点链路——
+            # 模型都不加载了，触发词再写进提示词只会让图与文案对不上。
+            # 这里用内联判定而非模块级辅助函数：本方法被 tests/test_prompt_guard.py
+            # 单独抠出来 exec，引入新全局依赖会让测试命名空间缺名字。
+            if _l is not None and _l.get("enabled", True) is False:
+                continue
             _cands[_n] = _l or _lib_idx.get(_q)
         try:
             for _le in (self._loras_of(wf) or []):
+                if _le.get("enabled", True) is False:
+                    continue
                 _cands.setdefault(_le.get("name") or "", _le)
         except Exception:
             pass
@@ -19576,6 +19717,9 @@ class ComfyUIDrawPlugin(Star):
         def _match(l, check_bm=True) -> bool:
             name = (l.get("name") or "").strip()
             if not name:
+                return False
+            # v8.16.0：全局停用的条目不给 LLM 推荐（推荐了也加载不了）
+            if not _lora_is_enabled(l):
                 return False
             # v8.14.6：底模用 _bm_key 归一化比较（Z-Image Turbo ↔ z-image-turbo），
             # 与出图硬校验同口径；未配置底模的条目在指定了底模时一并不列出。

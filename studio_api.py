@@ -1050,15 +1050,16 @@ class StudioManager:
                 logger.warning(f"【生图工作台】 工作流「{w['name']}」自带 LoRA 解析失败: {e}")
 
             # 可用 LoRA 名单：与聊天侧 _lora_matches_wf 同规则（底模族兼容）。
-            # v7.9.5：**不再按 enabled 过滤**——聊天侧 _lora_lookup 按名字匹配时
-            # 从不看 enabled，库条目没开这个开关（默认 False）≠ 不可用，
-            # 此前多加这一刀把整库滤空（用户实测：切几种底模工作流都是空）。
+            # v7.9.5 曾整体不看 enabled（旧数据缺字段曾被当成不可用而滤空整库）；
+            # v8.16.0 起 enabled 正式成为全局停用开关（缺字段归一为 True），
+            # 这里只滤显式停用的条目，与聊天侧 _do_draw 的停用名单同口径。
             try:
                 w["lora_names"] = [
                     str(l.get("name") or "").strip()
                     for l in plugin._lora_library()
                     if isinstance(l, dict)
                     and str(l.get("name") or "").strip()
+                    and bool(l.get("enabled", True))   # v8.16.0：全局停用的不列入可选
                     and plugin._lora_matches_wf(l, entry)
                 ]
             except Exception as e:

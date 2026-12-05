@@ -4,6 +4,19 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.0（LoRA 可批量停用/启用；停用的工作流关联 LoRA 不再加载）
+
+**需求**：LoRA 库条目需要「全局停用」总闸——一次性停用多个 LoRA 后，所有工作流（含工作流 JSON 里写死的内置 `LoraLoader`）都不再加载它们，不必逐个工作流改 `loras_text`。
+
+**根因**：此前只有两个互不相干的开关：① 工作流 `loras_text` 第 3 位的启用位（`/loraon` / `/loraoff` 改的就是它），只影响单个工作流；② 工作台本次调用的 `disabled_loras`（前端临时取消勾选），作用域只有那一次出图。全局库条目压根没有 `enabled` 字段，老数据里偶尔出现的 `enabled` 也被 `_lora_lookup` / `comfyui_loras` 完全忽略（v7.9.5 甚至专门去掉了按它过滤，因为历史数据缺字段时曾把整库滤空）。于是不管怎么「关」，只要用户原话说出名字、LLM 传了 `loras` 参数，或工作流自带节点写死了文件名，文件照样加载。
+
+**修复**：
+- `_conf_schema.json` 的 `loras` 条目新增 `enabled`（bool，默认 true；旧配置缺字段按启用，兼容 `0`/`false`/`关` 等写法）。`_lora_library()` 把归一后的 `enabled` 透给所有下游，`comfyui_loras` 与 `/loralist`、`/绘图工作流lora` 不再推荐停用项。
+- `LorasView.vue`：「批量管理」进入多选，支持「全选当前筛选 / 批量启用 / 批量停用」，单卡也有「停用/启用」按钮、编辑弹窗有开关；停用二次确认，乐观更新 + 整表写回 `POST config`，失败回滚。工作台 `LoraPicker.vue` 与 `/studio/bootstrap` 的可用名单同步滤掉停用项。
+- `main.py`：出图最开头用 `_disabled_lora_names()` 汇总停用条目的「名称 / 文件名 / 别名」，并入 `disabled_loras`，后面启用合并、角色触发词、工作台取消勾选共用同一份名单；`_loras_of()` 把工作流开关与全局开关取交集；`active_map` 再按 `_lora_lookup()` 复核一遍，防止别名/简写/版本后缀把停用项换名捞回来。查库、原话命中、预设/触发词链路一并排除。
+- `workflow_builder.apply_loras()` 仍负责普通配置项的「真禁用」（删节点重接 model/clip）；新增 `_disabled_builtin_lora_nodes()` 处理 protected 的工作流内置 LoRA——按节点里的 `lora_name`（含 `.safetensors` 文件名）匹配停用条目，调 `_bypass_and_delete()` 真删并重接上下游，不加载文件、不占显存。
+- 新增 `tests/test_lora_global_enabled.py`：纯函数覆盖旧配置兼容、停用名单、内置节点匹配，并静态守卫出图接线顺序、schema、前端批量 UI 与工作台过滤。
+
 ## v8.15.1（基础工作流封面看不了大图；C 站抓取把名字改成了模型标题）
 
 **现象**：基础工作流卡片上的封面只能点开「上传封面」编辑器，没有看大图的入口；编辑弹窗里填了 C 站链接点「抓取」，工作流名称被替换成 C 站模型标题，保存后出图指令 / 工作流引用跟着失效。

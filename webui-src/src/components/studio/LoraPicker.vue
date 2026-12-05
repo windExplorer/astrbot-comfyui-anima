@@ -119,10 +119,11 @@ function isBound(name: string): boolean {
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   const aset = allowedSet.value;
-  // v7.9.5：不再按 enabled 过滤——聊天侧 _lora_lookup 按名字匹配从不看它，
-  // 库条目没开开关 ≠ 不可用（此前这一刀把整库滤空）
+  // v8.16.0：enabled 现在是全局停用开关（旧配置缺字段由后端归一为 true），
+  // 停用的条目不再可选——后端出图也会真排除，前端就不给假希望。
   // v7.9.9：自带的 LoRA 免兼容过滤（作者绑定为准）
   return props.loras.filter((l) => {
+    if (l.enabled === false) return false;
     if (aset && !aset.has(l.name) && !boundSet.value.has(l.name)) return false;
     // v7.10.6：仅看已选——取消勾选的自带 LoRA 在常规列表仍显示，只是在此筛选下隐藏
     if (selectedOnly.value && !props.modelValue.some((s) => s.name === l.name)) return false;

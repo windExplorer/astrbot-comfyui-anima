@@ -3,15 +3,28 @@
     <div class="view-head">
       <div>
         <h2>LoRA 库</h2>
-        <p>卡片式查看 LoRA：封面图、关键字、底模、触发词、描述；可编辑、上传封面或从 C 站链接抓取。</p>
+        <p>卡片式查看 LoRA：封面图、关键字、底模、触发词、描述；可编辑、上传封面或从 C 站链接抓取。停用的 LoRA 在所有工作流都不会加载（含工作流内置 LoRA）。</p>
       </div>
       <Teleport to="#mobile-filter-slot" :disabled="!isMobile">
         <div class="view-actions">
           <n-button :loading="loading" @click="load">刷新</n-button>
+          <n-button :type="selectMode ? 'primary' : 'default'" ghost @click="toggleSelectMode">{{ selectMode ? "退出批量" : "批量管理" }}</n-button>
           <n-button :loading="exporting" @click="exportLoras">导出 JSON</n-button>
           <n-button type="primary" @click="addLora">＋ 新增 LoRA</n-button>
         </div>
       </Teleport>
+    </div>
+
+    <div v-if="selectMode" class="batch-bar">
+      <n-checkbox
+        :checked="allVisibleSelected"
+        :indeterminate="someVisibleSelected && !allVisibleSelected"
+        @update:checked="toggleSelectAllVisible"
+      >全选当前筛选（{{ filteredIndexes.length }}）</n-checkbox>
+      <span class="batch-count">已选 {{ selected.size }} 个</span>
+      <n-button size="small" :loading="batching" :disabled="!selected.size" @click="batchSetEnabled(true)">批量启用</n-button>
+      <n-button size="small" type="warning" :loading="batching" :disabled="!selected.size" @click="batchSetEnabled(false)">批量停用</n-button>
+      <span class="batch-hint">停用后：工作流关联项、原话点名、指令与工作台指定都不加载</span>
     </div>
 
     <Teleport to="#mobile-filter-slot" :disabled="!isMobile">
@@ -59,7 +72,7 @@
         style="padding:60px"
       />
       <div v-else class="card-grid">
-        <div v-for="idx in filteredIndexes" :key="idx" class="lora-card">
+        <div v-for="idx in filteredIndexes" :key="idx" class="lora-card" :class="{ 'is-disabled': loras[idx].enabled === false }">
           <div
             class="card-cover"
             :class="{ 'is-drag': coverDragIdx === idx }"
@@ -71,9 +84,19 @@
             <img v-if="loras[idx].image" v-cover-lazy="loras[idx].image" alt="" loading="lazy" />
             <div v-else class="cover-empty">无封面</div>
             <span class="cover-drop-tip">松开设置封面</span>
+            <n-checkbox
+              v-if="selectMode"
+              class="card-check"
+              :checked="selected.has(loraKey(loras[idx], idx))"
+              @update:checked="(v: boolean) => toggleSelected(loraKey(loras[idx], idx), v)"
+              @click.stop
+            />
           </div>
           <div class="card-body">
-            <div class="card-title">{{ loras[idx].name || "(未命名)" }}</div>
+            <div class="card-title">
+              {{ loras[idx].name || "(未命名)" }}
+              <n-tag v-if="loras[idx].enabled === false" size="tiny" type="warning" :bordered="false">已停用</n-tag>
+            </div>
             <div class="card-alias">关键字：{{ aliasFirst(loras[idx].keywords) }}</div>
             <div class="card-meta">
               <n-tag size="tiny" :bordered="false">{{ loras[idx].base_model?.trim() || "通用" }}</n-tag>
@@ -85,6 +108,11 @@
               <n-button size="tiny" @click="editLora(idx)">编辑</n-button>
               <n-button size="tiny" @click="fetchLora(idx)">抓取</n-button>
               <n-button size="tiny" @click="openCoverEditor(idx)">上传封面</n-button>
+              <n-button
+                size="tiny"
+                :type="loras[idx].enabled === false ? 'success' : 'warning'"
+                @click="toggleOne(idx)"
+              >{{ loras[idx].enabled === false ? "启用" : "停用" }}</n-button>
               <n-button size="tiny" type="error" @click="removeLora(idx)">删除</n-button>
             </div>
           </div>
@@ -134,9 +162,15 @@
           </n-form-item>
         </div>
         <div class="form-grid">
+          <n-form-item label="全局启用">
+            <n-switch v-model:value="editForm.enabled" />
+            <span class="form-hint">关闭后任何工作流都不加载该 LoRA</span>
+          </n-form-item>
           <n-form-item label="底模">
             <n-select v-model:value="editForm.base_model" :options="baseModelOptions" />
           </n-form-item>
+        </div>
+        <div class="form-grid">
           <n-form-item label="模型文件名"><n-input v-model:value="editForm.model_name" placeholder="xxx.safetensors" /></n-form-item>
         </div>
         <div class="form-grid">
@@ -181,7 +215,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { useMessage, useDialog, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NTag, NSpace, NEmpty, NSpin, NRadioGroup, NRadioButton } from "naive-ui";
+import { useMessage, useDialog, NButton, NModal, NForm, NFormItem, NInput, NInputNumber, NSelect, NSwitch, NCheckbox, NTag, NSpace, NEmpty, NSpin, NRadioGroup, NRadioButton } from "naive-ui";
 import { apiGet, apiPost } from "@/api/bridge";
 import { parseAliases } from "@/utils/format";
 import { sanitizeHtml } from "@/utils/sanitizeHtml";
@@ -273,6 +307,32 @@ const filteredIndexes = computed<number[]>(() => {
     })
     .map(({ i }) => i);
 });
+
+// ---- 批量启用 / 停用（v8.16.0）----
+// 选中键优先用稳定 ID / 模板键，缺字段的老数据退回名称；只活在页面内存里，退出批量即清空。
+const selectMode = ref(false);
+const batching = ref(false);
+const selected = ref<Set<string>>(new Set());
+function loraKey(l: any, i: number): string {
+  return String(l?.lora_id || l?.__template_key || l?.name || i);
+}
+function toggleSelectMode() {
+  selectMode.value = !selectMode.value;
+  if (!selectMode.value) selected.value = new Set();
+}
+function toggleSelected(key: string, on: boolean) {
+  const next = new Set(selected.value);
+  if (on) next.add(key); else next.delete(key);
+  selected.value = next;
+}
+const visibleKeys = computed(() => filteredIndexes.value.map((i) => loraKey(loras.value[i], i)));
+const allVisibleSelected = computed(() => visibleKeys.value.length > 0 && visibleKeys.value.every((k) => selected.value.has(k)));
+const someVisibleSelected = computed(() => visibleKeys.value.some((k) => selected.value.has(k)));
+function toggleSelectAllVisible(on: boolean) {
+  const next = new Set(selected.value);
+  for (const k of visibleKeys.value) { if (on) next.add(k); else next.delete(k); }
+  selected.value = next;
+}
 
 // 底模归一化（v7.0.5）：与「底模库」动态名单大小写不敏感匹配，命中则用库里的规范名；
 // 未命中不再清空（保留原值）——底模已动态化，未知值可能是用户自建条目或 C 站新写法。
@@ -433,6 +493,7 @@ function openForm(idx: number, prefill?: any) {
     presets: l.presets || "",
     presets_list: normalizePresets(Array.isArray(l.presets_list) && l.presets_list.length ? l.presets_list : l.presets),
     model_only: l.model_only !== false,
+    enabled: l.enabled !== false,
   })));
   editShow.value = true;
 }
@@ -520,6 +581,41 @@ async function saveEdit() {
     saving.value = false;
     editShow.value = false; // 无论成功失败都关闭弹窗（失败已有错误提示）
   }
+}
+
+// 批量/单条切换全局启用开关：乐观更新 + 整表写回（沿用本页 saveEdit 的 config 口径）
+async function batchSetEnabled(enabled: boolean) {
+  if (!selected.value.size || batching.value) return;
+  const keys = new Set(selected.value);
+  const doSave = async () => {
+    batching.value = true;
+    try {
+      loras.value = loras.value.map((l, i) => keys.has(loraKey(l, i)) ? { ...l, enabled } : l);
+      await apiPost("config", { config: { loras: loras.value } });
+      message.success(`已${enabled ? "启用" : "停用"} ${keys.size} 个 LoRA`);
+      selected.value = new Set();
+    } catch (e: any) {
+      message.error(e?.message || "保存失败");
+      await load(); // 失败回滚，避免界面显示与实际配置不一致
+    } finally {
+      batching.value = false;
+    }
+  };
+  if (enabled) { await doSave(); return; }
+  dialog.warning({
+    title: "批量停用 LoRA",
+    content: `确定停用选中的 ${keys.size} 个 LoRA 吗？停用后所有工作流都不再加载它们。`,
+    positiveText: "停用",
+    negativeText: "取消",
+    onPositiveClick: doSave,
+  });
+}
+
+function toggleOne(idx: number) {
+  const l = loras.value[idx];
+  if (!l) return;
+  selected.value = new Set([loraKey(l, idx)]);
+  void batchSetEnabled(l.enabled === false);
 }
 
 function removeLora(idx: number) {
@@ -658,6 +754,9 @@ onMounted(load);
 .view-head h2 { margin: 0 0 4px; }
 .view-head p { margin: 0; color: var(--text-sub); font-size: 13px; }
 .view-actions { display: flex; gap: 8px; }
+.batch-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-panel); flex: 0 0 auto; }
+.batch-count { font-size: 13px; font-weight: 600; }
+.batch-hint { color: var(--text-sub); font-size: 12px; }
 .filter-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex: 0 0 auto; flex-wrap: wrap; }
 .filter-label { color: var(--text-sub); font-size: 13px; }
 .filter-hint { color: var(--text-sub); font-size: 12px; }
@@ -675,14 +774,16 @@ onMounted(load);
   background: var(--bg-panel);
   overflow: hidden;
 }
+.lora-card.is-disabled { opacity: 0.62; border-style: dashed; }
 .card-cover { position: relative; aspect-ratio: 3 / 4; cursor: zoom-in; background: var(--bg-body); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.card-check { position: absolute; top: 8px; left: 8px; z-index: 2; }
 .card-cover.is-drag { outline: 2px dashed var(--accent); outline-offset: -2px; background: rgba(0, 122, 255, 0.08); }
 .cover-drop-tip { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--accent); background: var(--bg-panel); padding: 2px 8px; border-radius: 6px; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
 .card-cover.is-drag .cover-drop-tip { opacity: 1; }
 .card-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .cover-empty { color: var(--text-sub); font-size: 12px; }
 .card-body { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.card-title { font-weight: 600; font-size: 15px; }
+.card-title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .card-alias { color: var(--text-sub); font-size: 12px; }
 .card-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .civ-link { color: var(--accent); text-decoration: none; font-size: 12px; }

@@ -460,7 +460,9 @@ async function submit() {
   try {
     p.mode = mode.value;
     p.workflow = selectedWf.value;
-    p.loras = loraSel.value.map((s) => ({ ...s }));
+    // v8.16.0：库里已全局停用的 LoRA 不提交（含历史复用参数里残留的选中项）
+    const enabledNames = new Set(ovLoras.value.filter((l) => l.enabled !== false).map((l) => l.name));
+    p.loras = loraSel.value.filter((s) => enabledNames.has(s.name)).map((s) => ({ ...s }));
     // 只把「当前工作流自带且被取消」的名字发给后端，避免误伤其它 LoRA
     const boundNow = new Set((selectedWorkflow.value?.bound_loras || []).map((b) => b.name));
     p.disabled_loras = disabledLoras.value.filter((n) => boundNow.has(n));

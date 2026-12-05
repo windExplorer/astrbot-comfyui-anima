@@ -266,6 +266,14 @@ AI 会调用 `comfyui_draw` 工具，并按你提到的 LoRA 名称启用对应 
 
 > 注入默认按标准 `LoraLoader`（同时处理 model 与 clip）新建。若你的底模加载器输出插槽不是 slot0=MODEL / slot1=CLIP，或想注入其它变体节点，请提前确认。
 
+### 全局启用 / 停用（v8.16.0）
+
+LoRA 库条目新增 `enabled` 开关（旧配置缺字段按启用处理）。WebUI「LoRA」页点「批量管理」可多选后批量启用/停用，也可在卡片上单条切换或在编辑弹窗里改；**工作流内置 LoRA 节点同样适用**。
+
+停用后本次出图统一排除该 LoRA：工作流 `loras_text` 的关联项按「真禁用」删节点重接线，内置 `LoraLoader` 也直接删节点；用户原话命中、`--名称` 指令、LLM `loras` 参数、工作台勾选都无法把它捞回来，角色触发词/预设一并抑制，查库工具与列表指令也不再推荐它。启用后恢复原行为，无需改工作流。
+
+> 这跟 `/loraon` / `/loraoff` 不冲突：那对指令改的是**某个工作流**里 `loras_text` 的启用位；`enabled` 是**全局**总闸，任一处关掉都不加载。
+
 ### 底模（base_model）与 LoRA 匹配（v3.5.0）
 
 - LoRA 库与工作流都新增 `base_model` 字段（可选：`anima` / `z-image-turbo` / `krea2` / `illustrious`，留空 = 通用/不限制）。
