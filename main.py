@@ -225,15 +225,20 @@ def _sniff_image_ext(data: bytes, fallback: str = ".png") -> str:
 # QQ 的图片上传通道（NapCat highway / QQ 官方机器人富媒体接口）只接受
 # jpg / png / gif / webp / bmp，AVIF 会被服务端拒收并报
 # `highway upload error_code=921`（cmdId=1004），表现为「图没发出来」。
-# 这里统一在【发送前】把 avif 转成 png 临时副本：图库归档仍保留原始 avif，
-# 大图信息里的「后缀」也仍是真实格式，便于追溯是哪张图出了问题。
-# WebP 保持原有开关语义（convert_webp_to_png），不影响既有行为。
+# 这里统一在【发送前】把 avif 转成临时副本：目标格式由 avif_convert_format
+# 决定（png / webp，默认保持 png），webp 质量取 avif_webp_quality（默认 99）。
+# 图库归档仍保留原始 avif，大图信息里的「后缀」也仍是真实格式，便于追溯。
+# WebP 保持原有开关语义（convert_webp_to_png → png），不影响既有行为。
 # ---------------------------------------------------------------------- #
-def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False, on_created=None) -> str:
+def _sendable_image_path(
+    path, temp_dir, *, convert_webp: bool = False,
+    target_format: str = "png", webp_quality: int = 99, on_created=None,
+) -> str:
     """返回可安全发给 QQ 的图片路径；失败一律回退原图，不中断发图。
 
-    on_created（可选）会在成功写出临时 png 后拿到该路径，供调用方登记并在
-    发送完成后删除；不传则维持旧行为（临时文件只靠 _cleanup_temp 定期清理）。
+    target_format 只决定 avif 的转码目标（png / webp，默认 png）；webp 质量
+    百分比仅在目标为 webp 时传给 Pillow。on_created（可选）会在副本写出后
+    拿到该路径，供调用方登记并在发送完成后删除。
     """
     p = str(path or "")
     if not p or _PILImage is None:
@@ -241,22 +246,35 @@ def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False, on_creat
     ext = os.path.splitext(p)[1].lower()
     if ext != ".avif" and not (convert_webp and ext == ".webp"):
         return p
+    # webp 开关是历史语义（webp→png），不受 avif 目标格式影响
+    _fmt = "png" if ext == ".webp" else str(target_format or "png").strip().lower().lstrip(".")
+    if _fmt not in ("png", "webp"):
+        _fmt = "png"
+    try:
+        _quality = int(webp_quality)
+    except (TypeError, ValueError):
+        _quality = 99
+    _quality = max(1, min(100, _quality))
     try:
         with _PILImage.open(p) as _im:
-            _out = Path(temp_dir) / f"{uuid.uuid4().hex}.png"
+            _out = Path(temp_dir) / f"{uuid.uuid4().hex}.{_fmt}"
             # 保留 alpha（AVIF 常见透明通道），其余用 RGB 减小体积
             _mode = "RGBA" if ("A" in _im.getbands() or "transparency" in _im.info) else "RGB"
-            _im.convert(_mode).save(_out, "PNG")
+            if _fmt == "webp":
+                _im.convert(_mode).save(_out, "WEBP", quality=_quality)
+            else:
+                _im.convert(_mode).save(_out, "PNG")
         if on_created:
             on_created(str(_out))
-        logger.info(f"【发图】 {ext} 不受 QQ 支持，已转 png 临时副本: {_out}")
+        _q = f"（质量 {_quality}%）" if _fmt == "webp" else ""
+        logger.info(f"【发图】 {ext} 不受 QQ 支持，已转 {_fmt} 临时副本{_q}: {_out}")
         return str(_out)
     except Exception as _e:
         _hint = (
             "（Pillow 需 >=11.3.0 才内置 AVIF 解码；请升级 Pillow 或装 pillow-avif-plugin）"
             if ext == ".avif" else ""
         )
-        logger.warning(f"【发图】 {ext} 转 png 失败，尝试原图发送: {_e}{_hint}")
+        logger.warning(f"【发图】 {ext} 转 {_fmt} 失败，尝试原图发送: {_e}{_hint}")
         return p
 
 
@@ -6792,26 +6810,41 @@ class ComfyUIDrawPlugin(Star):
             logger.debug(f"【出图·发送】 日志输出失败（忽略）: {e}")
 
     def _remember_sendable_temp(self, path: str) -> None:
-        """登记 avif/webp→png 副本，供发送完成后精确删除。"""
+        """登记转码副本，供发送完成后精确删除。"""
         if not hasattr(self, "_sendable_temps"):
             self._sendable_temps = set()
         self._sendable_temps.add(str(path))
 
+    def _avif_convert_options(self) -> tuple[str, int]:
+        """读取 avif 转码目标与 webp 质量；非法值一律回退默认。"""
+        _fmt = str(self._cfg("avif_convert_format", "png") or "png").strip().lower().lstrip(".")
+        if _fmt not in ("png", "webp"):
+            _fmt = "png"
+        try:
+            _q = int(self._cfg("avif_webp_quality", 99))
+        except (TypeError, ValueError):
+            _q = 99
+        return _fmt, max(1, min(100, _q))
+
     def _img(self, path) -> Image:
-        """构造发图组件前的统一入口：avif（以及按需 webp）先转 png 临时副本。"""
+        """构造发图组件前的统一入口：avif 按配置转 png/webp 临时副本。"""
+        _fmt, _q = self._avif_convert_options()
         return Image.fromFileSystem(
             _sendable_image_path(
                 path, self.temp_dir,
                 convert_webp=self._cfg("convert_webp_to_png", False),
+                target_format=_fmt, webp_quality=_q,
                 on_created=self._remember_sendable_temp,
             )
         )
 
     def _sendable_path(self, path) -> str:
         """同 _img，但只拿转换后的路径（供外部插件 / 结果上报使用）。"""
+        _fmt, _q = self._avif_convert_options()
         return _sendable_image_path(
             path, self.temp_dir,
             convert_webp=self._cfg("convert_webp_to_png", False),
+            target_format=_fmt, webp_quality=_q,
             on_created=self._remember_sendable_temp,
         )
 

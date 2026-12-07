@@ -4,6 +4,17 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.2（avif 转码方案可选 webp，质量百分比默认 99）
+
+**需求**：此前 avif 为发 QQ 只能恒定转 png，体积偏大；希望设置里能选 webp，并给一个质量百分比（默认 99%）。
+
+**口径**：
+- 新增 `avif_convert_format`（`png` / `webp`，默认仍为 `png`，保持既有行为）与 `avif_webp_quality`（1-100，默认 `99`），放在 WebUI「消息与回执」分区，紧跟 `convert_webp_to_png`。
+- `_sendable_image_path()` 增加 `target_format` / `webp_quality`：avif 按目标格式写 `.png` 或 `.webp`，webp 目标调 Pillow `save(..., "WEBP", quality=...)`；非法目标回退 png，质量越界夹到 1-100，转换失败仍回退原图不中断发图。
+- `convert_webp_to_png` 保持旧语义（webp→png），不受新目标格式影响，`_avif_convert_options()` 只服务 avif；图库归档与图生图兜底仍保留原始 avif。
+- v8.16.1 的发后即删逻辑沿用，不再按扩展名写死 png——登记与清理按实际生成的路径走，webp 副本同样发完即删。
+- `tests/test_avif_sendable.py` 增加 webp 目标、质量透传（88 / 默认 99）、非法目标回退与旧 webp→png 开关守卫；配置分组守卫通过。
+
 ## v8.16.1（avif 转出的 png 发完就删，不再堆在 temp 里等 24 小时）
 
 **现象**：v8.14.9 起 avif 会在发送前转成 png 副本，但这些副本没有任何即时清理逻辑——它们和 ComfyUI 下载中转一起躺在 `temp/`，只能等 `keep_temp_hours`（默认 24 小时）到期才被 `_cleanup_temp()` 扫掉。用户希望发完即删。

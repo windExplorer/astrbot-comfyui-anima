@@ -1227,9 +1227,27 @@
   },
   "convert_webp_to_png": {
     "type": "bool",
-    "description": "发送前把 webp 图片转成 png（avif 始终自动转换）",
-    "hint": "部分适配器（onebot/QQ 等）在 Agent 工具场景下对 webp 图片内联推送失败，可能导致图片没发出来。开启后，出图发送前会用 Pillow 把 webp 转成 png 临时副本再发送（归档仍保留原 webp）。默认关闭。注意：avif 不受此开关影响，QQ 不支持 avif（highway 上传报 921），v8.14.9 起发送前一律自动转 png 临时副本，图库归档仍保留原始 avif。",
+    "description": "发送前把 webp 图片转成 png（avif 始终自动转码）",
+    "hint": "部分适配器（onebot/QQ 等）在 Agent 工具场景下对 webp 图片内联推送失败，可能导致图片没发出来。开启后，出图发送前会用 Pillow 把 webp 转成 png 临时副本再发送（归档仍保留原 webp）。默认关闭。注意：avif 不受此开关影响，QQ 不支持 avif（highway 上传报 921），发送前一律自动转码，目标格式由下方 avif_convert_format 决定（默认 png，可改 webp）；图库归档仍保留原始 avif。",
     "default": false
+  },
+  "avif_convert_format": {
+    "type": "string",
+    "description": "avif 发图转码目标格式（默认 png）",
+    "hint": "avif 不能直接发 QQ（highway 上传报 921），发送前一律转码。png=无损、体积大；webp=体积小，质量由下方 avif_webp_quality 控制（默认 99%）。仅影响发送副本，图库归档与图生图兜底仍保留原始 avif。",
+    "options": ["png", "webp"],
+    "default": "png"
+  },
+  "avif_webp_quality": {
+    "type": "int",
+    "description": "avif 转 webp 的质量百分比（默认 99）",
+    "hint": "1-100，仅当 avif_convert_format 选 webp 时生效；数值越高越清晰、体积越大。目标为 png 时忽略此项。",
+    "slider": {
+      "min": 1,
+      "max": 100,
+      "step": 1
+    },
+    "default": 99
   },
   "lora_keyword_auto": {
     "type": "bool",

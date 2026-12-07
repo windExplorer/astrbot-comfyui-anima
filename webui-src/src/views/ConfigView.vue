@@ -134,7 +134,7 @@ const GROUP_META = [
   // ── 出图过程 ──────────────────────────────────────────────────
   { name: "AI 对话出图", description: "LLM 工具开关、指定模型、防连发与强制出图标记", icon: "🤖", keys: ["enable_llm_tools", "llm_model", "llm_token_stats", "draw_auto", "force_draw"] },
   { name: "超时与队列", description: "各类等待超时、轮询间隔与排队提示（防框架 120 秒中断）", icon: "⏱️", keys: ["draw_timeout", "platform_gen_timeout", "queue_extra_timeout", "draw_wait_hard_cap", "max_draw_timeout", "queue_poll_interval", "return_queue_position", "queue_hint_only_when_queued"] },
-  { name: "消息与回执", description: "已读回执、图文消息、webp 转换、小报告与调试日志", icon: "💬", keys: ["draw_ack_enabled", "draw_ack_emoji", "draw_ack_emoji_id", "draw_ack_emoji_type", "image_caption", "convert_webp_to_png", "show_draw_report", "log_workflow_json"] },
+  { name: "消息与回执", description: "已读回执、图文消息、webp/avif 转码方案与质量、小报告与调试日志", icon: "💬", keys: ["draw_ack_enabled", "draw_ack_emoji", "draw_ack_emoji_id", "draw_ack_emoji_type", "image_caption", "convert_webp_to_png", "avif_convert_format", "avif_webp_quality", "show_draw_report", "log_workflow_json"] },
   { name: "出图信息卡片", description: "入队 / 完成 / 失败三个时机发送的渐变信息卡", icon: "🎴", keys: ["pre_draw_card"] },
 
   // ── 权限与数据 ────────────────────────────────────────────────
