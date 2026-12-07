@@ -13,7 +13,10 @@
 
 import ast
 import asyncio
+import os
+import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -288,9 +291,66 @@ def test_draw_report_plan():
     print("== 出图文件信息开关（开必输出 / 并入或单独 / 卡片让位） OK")
 
 
+def test_draw_report_text_fields():
+    """v8.16.4：报告补上格式与放大倍率，去掉「已保存/落盘」措辞。"""
+    class _FakeIm:
+        def __init__(self, w, h):
+            self.width, self.height = w, h
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _FakePIL:
+        out = (3328, 4864)
+
+        @staticmethod
+        def open(p):
+            return _FakeIm(*_FakePIL.out)
+
+    class _Random:
+        @staticmethod
+        def choice(seq):
+            return seq[0]
+
+    hint = ["出图完成：{wh}、{fmt}、{size}，放大 {scale}，耗时 {cost} 秒，时间 {ftime}"]
+    fn = _load_methods(("_draw_report_text",), {
+        "os": os, "_PILImage": _FakePIL,
+        "_DRAW_DONE_HINTS": hint, "random": _Random,
+    })["_draw_report_text"]
+
+    class S:
+        def _file_format_note(self, p):
+            return Path(p).suffix.lstrip(".")
+
+    s = S()
+    now = __import__("time").time()
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "x.webp"
+        p.write_bytes(b"fake")
+        text = fn(s, str(p), 1664, 2432, now - 43.2)
+        assert "3328×4864" in text and "WEBP" in text, text
+        assert "放大 2.0×" in text, text
+        assert "已保存" not in text and "落盘" not in text, text
+
+        _FakePIL.out = (1664, 2432)
+        text2 = fn(s, str(p), 1664, 2432, now)
+        assert "放大 1.0×" in text2, text2
+
+    src = _source()
+    m = re.search(r"_DRAW_DONE_HINTS = \[(.*?)\]", src, re.S)
+    assert m, "找不到 _DRAW_DONE_HINTS"
+    for bad in ("已保存", "落盘于", "保存于"):
+        assert bad not in m.group(1), f"报告文案不应再出现 {bad}"
+    print("== 文件信息文案（格式 / 放大倍率 / 中性措辞） OK")
+
+
 if __name__ == "__main__":
     test_at_prefix()
     test_suppress_reply()
     test_fallback_caption()
     test_draw_report_plan()
+    test_draw_report_text_fields()
     print("群聊出图：@ 触发者 + 抑制重复回复 + 默认配文 + 文件信息 全部通过")

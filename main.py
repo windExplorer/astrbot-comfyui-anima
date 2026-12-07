@@ -1933,21 +1933,22 @@ _ERR_HINTS = {
     ],
 }
 
-# 出图完成后的「贴心小报告」：随口报一下文件时间、尺寸、耗时，用可爱口吻，
-# 多条随机取一，避免每次都一样。占位符：
-#   {ftime} 文件生成时间（如 08-01 14:23:05）
-#   {wh}    像素尺寸（如 768×768）
-#   {size}  文件大小（如 1.2 MB）
-#   {cost}  生图耗时（秒，保留 1 位小数）
 # 出图完成后的中性小报告：只客观报文件信息，不预设"画/拍/生成"等具体动作，
-# 兼容"画一张图"与"帮我拍个照"等不同触发语境的请求。多条随机取一，避免每次一样。
+# 也不说"已保存/落盘"这类与用户感知无关的话。多条随机取一，避免每次一样。
+# 占位符：
+#   {ftime} 文件生成时间（如 08-01 14:23:05）
+#   {wh}    实际像素尺寸（如 3328×4864）
+#   {fmt}   归档文件格式（如 WEBP / AVIF / PNG）
+#   {size}  文件大小（如 566.5 KB）
+#   {scale} 放大倍率（实际尺寸 ÷ 请求尺寸，未放大为 1.0×）
+#   {cost}  生图耗时（秒，保留 1 位小数）
 _DRAW_DONE_HINTS = [
-    "好了，这张 {wh}、{size}，耗时 {cost} 秒，文件时间 {ftime} ✨",
-    "搞定~ {wh}、{size}，用时 {cost} 秒，保存于 {ftime} ✅",
-    "这张图 {wh}、{size}，耗时 {cost} 秒，生成时间 {ftime} 🖼️",
-    "给你：{wh}、{size}，耗时 {cost} 秒，文件时间 {ftime} ✅",
-    "已保存：{wh}、{size}，耗时 {cost} 秒，落盘于 {ftime} ✨",
-    "好了，{wh}、{size}，跑了 {cost} 秒，时间 {ftime}，要调整随时说 👍",
+    "出图完成：{wh}、{fmt}、{size}，放大 {scale}，耗时 {cost} 秒，时间 {ftime} ✨",
+    "完成~ {wh}、{fmt}、{size}，放大 {scale}，用时 {cost} 秒，{ftime} ✅",
+    "这张图 {wh}、{fmt}、{size}，放大 {scale}，耗时 {cost} 秒，时间 {ftime} 🖼️",
+    "给你：{wh}、{fmt}、{size}，放大 {scale}，耗时 {cost} 秒，{ftime} ✅",
+    "出图完成：{wh}、{fmt}、{size}，放大 {scale}，跑了 {cost} 秒，{ftime} ✨",
+    "好了，{wh}、{fmt}、{size}，放大 {scale}，耗时 {cost} 秒，时间 {ftime}，要调整随时说 👍",
 ]
 
 # 工作流指定相关话术：用 /画<工作流名> 找不到该工作流时，
@@ -7015,7 +7016,7 @@ class ComfyUIDrawPlugin(Star):
             return {}
 
     def _draw_report_text(self, img_path, w, h, draw_start) -> str:
-        """生成出图小报告文案（尺寸 / 大小 / 耗时 / 时间），失败返回空串。
+        """生成出图小报告（尺寸 / 格式 / 大小 / 放大倍率 / 耗时 / 时间），失败返回空串。
 
         抽成方法是因为图文消息需要在**发图之前**就把报告算出来（并入同一条消息），
         而旧逻辑是在发图之后单独发一条。
@@ -7025,18 +7026,31 @@ class ComfyUIDrawPlugin(Star):
             _ftime = time.strftime("%m-%d %H:%M:%S", time.localtime(_st.st_mtime))
             _kb = _st.st_size / 1024.0
             _size = f"{_kb / 1024.0:.2f} MB" if _kb >= 1024 else f"{_kb:.1f} KB"
+            # 归档文件的真实格式；跟结果卡「格式」同源，不把发送副本格式混进来
+            _fmt = self._file_format_note(img_path).upper() or "?"
             # 像素尺寸：优先读真实图片，环境无 Pillow 时回退到本次请求的宽高
+            _out_w = _out_h = 0
             if _PILImage is not None:
                 try:
                     with _PILImage.open(img_path) as _im:
-                        _wh = f"{_im.width}×{_im.height}"
+                        _out_w, _out_h = int(_im.width), int(_im.height)
                 except Exception:
-                    _wh = f"{w}×{h}"
-            else:
-                _wh = f"{w}×{h}"
+                    pass
+            _wh = f"{_out_w}×{_out_h}" if _out_w and _out_h else f"{w}×{h}"
+            # 放大倍率按「实际输出尺寸 ÷ 请求尺寸」算；两个轴取较大者对齐模型倍率口径，
+            # 没放大（或读不到请求尺寸）就如实写 1.0× / —，不猜放大模型名。
+            _scale = "—"
+            try:
+                _iw, _ih = int(w or 0), int(h or 0)
+                if _iw and _ih and _out_w and _out_h:
+                    _ratio = max(_out_w / float(_iw), _out_h / float(_ih))
+                    _scale = f"{_ratio:.1f}×" if _ratio > 1.02 else "1.0×"
+            except Exception:
+                pass
             _cost = time.time() - draw_start
             return random.choice(_DRAW_DONE_HINTS).format(
-                ftime=_ftime, wh=_wh, size=_size, cost=f"{_cost:.1f}",
+                ftime=_ftime, wh=_wh, fmt=_fmt, size=_size,
+                scale=_scale, cost=f"{_cost:.1f}",
             )
         except Exception as _e:
             logger.warning(f"【出图·报告】 生成小报告失败（不影响出图）: {_e}")
