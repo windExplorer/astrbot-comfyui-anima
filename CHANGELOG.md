@@ -4,6 +4,17 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.5（在线生图：AVIF 成品在会话成果条与中心画布不显示）
+
+**现象**：在线生图工作台生成 AVIF 后，「本次会话」缩略图条和中心画布空白；点「大图」和右栏「最近成品」却能正常看到同一张图。
+
+**根因**：v8.14.9 为绕开 QQ 的 `highway upload error_code=921`，把 `external=True` 的产出路径从归档原图改成了发送副本——AVIF 会先在 `temp/` 转成 PNG。Studio 用 `_sha256_of()` 对产出路径算 `sha`，拿到的是临时 PNG 的内容摘要；图库 `images` 表里登记的仍是原始 AVIF 的 `sha`。于是 `ResultPanel.vue` 与中心画布凭这个错位的 `sha` 请求 `fetchThumb()` / `gallery/thumb`，后端 `path_of()` 查不到记录；大图与「最近成品」走图库记录的 `sha`，所以不受影响。ComfyUI 主链路与第三方平台链路各有产出点，平台链路在归档前、后各转换一次，都会踩到。
+
+**修复**：
+- `main.py` 新增 `_is_studio_draw(source)`；三处 `external` 产出点（ComfyUI 一处、平台链路两处）统一按 `SOURCE_WEBUI_STUDIO` 守卫：Studio 只取图、不发图，直接回传归档原图路径，不再生成无用的临时 PNG；其它外部插件继续拿可发送副本，QQ 的 AVIF 转码兼容不变。
+- `docs/TODO-在线生图.md` 补记这条契约，避免以后给 `external` 增加统一转换时再割裂 Studio 的 `sha`。
+- `tests/test_avif_sendable.py` 增加 `_is_studio_draw` 守卫与三处产出点计数；`compileall`、AVIF / 跨插件 / 配置分组 / 静态守卫自检全部通过。
+
 ## v8.16.4（文件信息小报告补格式与放大倍率，去掉「已保存」措辞）
 
 **反馈**：用户看到「已保存：3328×4864、566.5 KB，耗时 43.2 秒，落盘于 …」，觉得"已保存"不合适，并希望报告里带上文件格式与放大倍率。

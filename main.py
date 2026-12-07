@@ -1174,6 +1174,15 @@ def _is_external_call(source: str = "", external: bool = False) -> bool:
     return bool(external) or str(source or "").strip() == SOURCE_COMPANION_PLUGIN
 
 
+def _is_studio_draw(source: str = "") -> bool:
+    """是否在线生图工作台的任务：它只取图、不发图，必须拿归档原图路径。
+
+    v8.16.5：外部调用统一给「可发送副本」后，AVIF 会变成 temp 里的临时 PNG；
+    Studio 拿它算 sha 会与图库里的 AVIF 记录对不上，会话成果条和中心画布空白。
+    """
+    return str(source or "").strip() == SOURCE_WEBUI_STUDIO
+
+
 def _role_card_source_allowed(source: str = "", external: bool = False) -> bool:
     """v8.12.2：角色卡只对「用户直接跟 bot 对话画某个角色」生效。
 
@@ -8268,7 +8277,11 @@ class ComfyUIDrawPlugin(Star):
             with open(tmp_path, "wb") as f:
                 f.write(data)
             img_path = str(tmp_path)
-            _send_img_path = self._sendable_path(img_path)
+            # v8.16.5：Studio 自己不发图，直接拿归档原图算 sha；其它外部调用方
+            # 仍拿发送副本（AVIF → PNG/WebP），QQ 通道兼容性不变。
+            _send_img_path = (
+                img_path if _is_studio_draw(source) else self._sendable_path(img_path)
+            )
 
             # NSFW 检测：只跑一次（线程池），结果同时供归档打标与群聊拦截复用。
             _nsfw_pre = None
@@ -8372,7 +8385,10 @@ class ComfyUIDrawPlugin(Star):
                         img_path = _final
                     # v8.14.9：归档后 img_path 指向 gallery/ 里的原始 avif，
                     # 发送路径必须重新按 QQ 可发送格式转换一次。
-                    _send_img_path = self._sendable_path(img_path)
+                    # v8.16.5：Studio 不发图，保留归档原图路径供 sha 回查。
+                    _send_img_path = (
+                        img_path if _is_studio_draw(source) else self._sendable_path(img_path)
+                    )
                 except Exception as _ge:
                     logger.warning(f"【图库】 平台图归档失败（不影响发送）: {_ge}")
 
@@ -10855,7 +10871,11 @@ class ComfyUIDrawPlugin(Star):
                     # v8.14.9：avif 恒定转 png（QQ 不支持，highway 报 921）；
                     # webp 仍按 convert_webp_to_png 配置。归档原图与图生图兜底缓存
                     # 都用原路径，只把发送副本换成 png。
-                    _send_img_path = self._sendable_path(img_path)
+                    # v8.16.5：Studio 只取图不发图，必须拿归档原图的 sha；给它
+                    # 发送副本会让 AVIF 的 job.sha 指向临时 PNG，图库查不到。
+                    _send_img_path = (
+                        img_path if _is_studio_draw(source) else self._sendable_path(img_path)
+                    )
                     # LLM 工具 llm_draw 额外用本地路径拼 JSON 返回（供伴侣插件解析为图片）。
                     # NSFW 护栏（群聊）：生图后发送前对结果图做 NSFW 检测，
                     # 群聊场景一律拦截（检测不通过或检测不可用均拦截），私聊放行。

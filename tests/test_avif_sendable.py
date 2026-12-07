@@ -1,4 +1,4 @@
-"""AVIF 发图兼容自检（v8.14.9 / v8.16.1 / v8.16.2）。
+"""AVIF 发图兼容自检（v8.14.9 / v8.16.1 / v8.16.2 / v8.16.5）。
 
 QQ（NapCat highway / QQ 官方机器人）只接受 jpg/png/gif/webp/bmp，avif 会被
 服务端拒收并报 `highway upload error_code=921`。这里用 ast 从 main.py 摘出
@@ -6,6 +6,7 @@ QQ（NapCat highway / QQ 官方机器人）只接受 jpg/png/gif/webp/bmp，avif
   · _sniff_image_ext        —— 按魔数定后缀（防止 avif 字节被存成 .png）
   · _sendable_image_path    —— 发送前 avif 按配置转 png/webp、webp 按开关，并登记副本
   · _release_generated_images —— 发送后只删消息链里用到的转码副本，原图不动
+  · _is_studio_draw         —— Studio 只取图不发图，必须拿归档原图路径算 sha
 
 跑法：python tests/test_avif_sendable.py
 """
@@ -71,14 +72,16 @@ class Image:
 def _load_helpers() -> dict:
     src = (ROOT / "main.py").read_text(encoding="utf-8-sig")
     tree = ast.parse(src)
-    want = {"_sniff_image_ext", "_sendable_image_path", "_release_generated_images"}
+    want = {"_sniff_image_ext", "_sendable_image_path", "_release_generated_images",
+            "_is_studio_draw"}
     nodes = [
         n for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name in want
     ]
     assert {n.name for n in nodes} == want, f"缺少函数: {want - {n.name for n in nodes}}"
     ns = {"os": __import__("os"), "Path": Path, "uuid": __import__("uuid"),
-          "logger": _Log(), "_PILImage": _FakePIL}
+          "logger": _Log(), "_PILImage": _FakePIL,
+          "SOURCE_WEBUI_STUDIO": "webui_studio"}
     for node in nodes:
         exec(textwrap.dedent(ast.get_source_segment(src, node)), ns)  # noqa: S102
     return ns
@@ -110,7 +113,17 @@ def main():
     sniff = ns["_sniff_image_ext"]
     sendable = ns["_sendable_image_path"]
     release = ns["_release_generated_images"]
+    is_studio = ns["_is_studio_draw"]
     SAVES.clear()
+
+    # ── Studio 只取图不发图：必须回传归档原图，避免按临时 PNG 算错 sha ──
+    assert is_studio("webui_studio") is True
+    assert is_studio("  webui_studio  ") is True
+    assert is_studio("other_plugin") is False
+    assert is_studio("") is False
+    src_text = (ROOT / "main.py").read_text(encoding="utf-8-sig")
+    guard = "img_path if _is_studio_draw(source) else self._sendable_path(img_path)"
+    assert src_text.count(guard) == 3, "ComfyUI 与平台链路的三处产出点都必须走 Studio 守卫"
 
     # ── 配置读取：默认 png/99，非法目标回退，质量越界夹紧 ──────────
     _P = _load_convert_options()
@@ -166,7 +179,7 @@ def main():
         png.write_bytes(b"\x89PNG\r\n\x1a\n")
         assert sendable(str(png), td) == str(png), "png 必须原样发送"
 
-    print("OK: AVIF 魔数识别 / png+webp 转码方案 / 质量 99 / 登记 / 发后清理 / 归档原图保护 全部通过")
+    print("OK: AVIF 魔数识别 / png+webp 转码方案 / 质量 99 / 登记 / 发后清理 / 归档原图保护 / Studio sha 守卫 全部通过")
 
 
 if __name__ == "__main__":

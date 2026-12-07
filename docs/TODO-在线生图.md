@@ -152,6 +152,10 @@
    工作流选择器按能力标注「支持多参考」；`max_refs` 默认 3。
 7. `_do_draw` 体量大、单任务全流程 await——失败/异常必须被 job 协程兜住
    写进 `job.error`，不允许炸掉插件事件循环。
+8. v8.16.5：外部调用统一返回「可发送副本」后，AVIF 会变成 temp 里的临时 PNG；
+   Studio 自己不发图，ComfyUI 与第三方平台两条链路的 `external` 产出点都必须
+   用 `SOURCE_WEBUI_STUDIO` 守卫取归档原图。否则 `job.sha` 按临时 PNG 计算，
+   与图库里的 AVIF 记录不一致，会话成果条与中心画布空白（大图/最近成品正常）。
 
 ## 六、发布清单（对齐 AGENTS.md）
 
