@@ -229,8 +229,12 @@ def _sniff_image_ext(data: bytes, fallback: str = ".png") -> str:
 # 大图信息里的「后缀」也仍是真实格式，便于追溯是哪张图出了问题。
 # WebP 保持原有开关语义（convert_webp_to_png），不影响既有行为。
 # ---------------------------------------------------------------------- #
-def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False) -> str:
-    """返回可安全发给 QQ 的图片路径；失败一律回退原图，不中断发图。"""
+def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False, on_created=None) -> str:
+    """返回可安全发给 QQ 的图片路径；失败一律回退原图，不中断发图。
+
+    on_created（可选）会在成功写出临时 png 后拿到该路径，供调用方登记并在
+    发送完成后删除；不传则维持旧行为（临时文件只靠 _cleanup_temp 定期清理）。
+    """
     p = str(path or "")
     if not p or _PILImage is None:
         return p
@@ -243,6 +247,8 @@ def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False) -> str:
             # 保留 alpha（AVIF 常见透明通道），其余用 RGB 减小体积
             _mode = "RGBA" if ("A" in _im.getbands() or "transparency" in _im.info) else "RGB"
             _im.convert(_mode).save(_out, "PNG")
+        if on_created:
+            on_created(str(_out))
         logger.info(f"【发图】 {ext} 不受 QQ 支持，已转 png 临时副本: {_out}")
         return str(_out)
     except Exception as _e:
@@ -252,6 +258,53 @@ def _sendable_image_path(path, temp_dir, *, convert_webp: bool = False) -> str:
         )
         logger.warning(f"【发图】 {ext} 转 png 失败，尝试原图发送: {_e}{_hint}")
         return p
+
+
+def _release_generated_images(chain, tracked) -> list[str]:
+    """删掉本次消息链真正用到的转码副本；归档原图与其它 temp 文件一律不动。
+
+    tracked 是 _sendable_image_path 登记的生成路径集合。只删「在集合里」且
+    「出现在 chain 的 Image 组件里」的路径，避免误删仍在编排中的其它图片；
+    顺带把已被外部清理的陈旧登记丢掉，防止集合无限增长。
+    """
+    comps = getattr(chain, "chain", None)
+    if comps is None and isinstance(chain, (list, tuple)):
+        comps = chain
+    used = set()
+    for comp in comps or []:
+        if type(comp).__name__ != "Image":
+            continue
+        raw = str(getattr(comp, "path", "") or "")
+        if not raw:
+            f = str(getattr(comp, "file", "") or "")
+            # Image.fromFileSystem 生成 file:///X:/...，兼容外部插件只给 file 的情况
+            if f.startswith("file:///"):
+                raw = f[8:]
+            elif f.startswith("file://"):
+                raw = f[7:]
+        if raw:
+            try:
+                used.add(os.path.abspath(raw))
+            except Exception:
+                continue
+    removed = []
+    for p in list(tracked):
+        if os.path.abspath(p) not in used:
+            continue
+        try:
+            Path(p).unlink(missing_ok=True)
+            removed.append(p)
+        except Exception as _e:
+            logger.debug(f"【发图】 临时 png 清理失败（忽略）: {p} {_e}")
+            continue
+        tracked.discard(p)
+    for p in list(tracked):
+        try:
+            if not Path(p).exists():
+                tracked.discard(p)
+        except Exception:
+            tracked.discard(p)
+    return removed
 
 # ---------------------------------------------------------------------- #
 # 尺寸档位（v7.0.18）
@@ -2808,6 +2861,16 @@ class ComfyUIDrawPlugin(Star):
             for f in self.temp_dir.iterdir():
                 if f.is_file() and now - f.stat().st_mtime > max_age:
                     f.unlink()
+        except Exception:
+            pass
+        # v8.16.1：外部插件直发等场景可能没走本插件的发送钩子；文件已被上面删掉时
+        # 把登记项也丢掉，避免 _sendable_temps 长期只剩陈旧路径。
+        try:
+            tracked = getattr(self, "_sendable_temps", None)
+            if tracked:
+                for p in list(tracked):
+                    if not Path(p).exists():
+                        tracked.discard(p)
         except Exception:
             pass
         # v7.2.0：出图信息卡片的渲染产物同样定期清理（否则会无限堆积）
@@ -6728,12 +6791,19 @@ class ComfyUIDrawPlugin(Star):
         except Exception as e:
             logger.debug(f"【出图·发送】 日志输出失败（忽略）: {e}")
 
+    def _remember_sendable_temp(self, path: str) -> None:
+        """登记 avif/webp→png 副本，供发送完成后精确删除。"""
+        if not hasattr(self, "_sendable_temps"):
+            self._sendable_temps = set()
+        self._sendable_temps.add(str(path))
+
     def _img(self, path) -> Image:
         """构造发图组件前的统一入口：avif（以及按需 webp）先转 png 临时副本。"""
         return Image.fromFileSystem(
             _sendable_image_path(
                 path, self.temp_dir,
                 convert_webp=self._cfg("convert_webp_to_png", False),
+                on_created=self._remember_sendable_temp,
             )
         )
 
@@ -6742,23 +6812,40 @@ class ComfyUIDrawPlugin(Star):
         return _sendable_image_path(
             path, self.temp_dir,
             convert_webp=self._cfg("convert_webp_to_png", False),
+            on_created=self._remember_sendable_temp,
         )
+
+    def _release_sendable_temps(self, chain=None) -> None:
+        """按消息链删除已发送/补发的转码副本；不碰归档原图。"""
+        tracked = getattr(self, "_sendable_temps", None)
+        if not tracked:
+            return
+        try:
+            removed = _release_generated_images(chain, tracked)
+            if removed:
+                logger.debug(f"【发图】 已清理 {len(removed)} 个转码临时 png")
+        except Exception as e:
+            logger.debug(f"【发图】 清理临时 png 异常（忽略）: {e}")
 
     async def _send_image_with_recall(self, event, chain) -> None:
         """出图发送统一入口：不需要自动撤回时等价于 event.send；需要时登记定时撤回。"""
-        sec = self._recall_auto_seconds()
-        if sec <= 0:
-            await event.send(chain)
-            return
-        mid = await self._send_chain_keep_id(event, chain)
-        if not mid:
-            logger.info("【撤回】 未取到消息 id，本次不自动撤回")
-            return
         try:
-            asyncio.create_task(self._auto_recall_later(event, mid, sec))
-            logger.info(f"【撤回】 已登记自动撤回：message_id={mid}，{sec} 秒后撤回")
-        except Exception as e:
-            logger.warning(f"【撤回】 登记自动撤回任务失败: {e}")
+            sec = self._recall_auto_seconds()
+            if sec <= 0:
+                await event.send(chain)
+                return
+            mid = await self._send_chain_keep_id(event, chain)
+            if not mid:
+                logger.info("【撤回】 未取到消息 id，本次不自动撤回")
+                return
+            try:
+                asyncio.create_task(self._auto_recall_later(event, mid, sec))
+                logger.info(f"【撤回】 已登记自动撤回：message_id={mid}，{sec} 秒后撤回")
+            except Exception as e:
+                logger.warning(f"【撤回】 登记自动撤回任务失败: {e}")
+        finally:
+            # v8.16.1：副本只在发送期间需要，发完（含失败）立刻删，不再等 keep_temp_hours。
+            self._release_sendable_temps(chain)
 
     async def _auto_recall_later(self, event, message_id: str, seconds: int) -> None:
         """后台任务：延时自动撤回。"""
@@ -15225,18 +15312,22 @@ class ComfyUIDrawPlugin(Star):
         if not path:
             await self._send(event, "没找到这张图，可能已被清理或从未入库。")
             return False
+        # v8.14.9：图库里历史 avif 图走这里也要转 png，否则 QQ highway 报 921。
+        # 必须包成 MessageChain 再 send：AstrBot 新版 event.send 期望消息链，
+        # 直接传裸 Image 组件在 comfyui_gallery 工具场景会报
+        # "'Image' object has no attribute 'chain'"。
+        _img_comp = self._img(path)
         try:
-            # 必须包成 MessageChain 再 send：AstrBot 新版 event.send 期望消息链，
-            # 直接传裸 Image 组件在 comfyui_gallery 工具场景会报
-            # "'Image' object has no attribute 'chain'"。
-            # v8.14.9：图库里历史 avif 图走这里也要转 png，否则 QQ highway 报 921。
-            await event.send(MessageChain([self._img(path)]))
+            await event.send(MessageChain([_img_comp]))
             self.gallery.send(sha)
             return True
         except Exception as _e:
             logger.warning(f"【图库】 发图失败: {_e}")
             await self._send(event, "这张图文件丢失了，可能已被 LRU 清理。")
             return False
+        finally:
+            # v8.16.1：图库取图也走直发，这里同样发完即删副本。
+            self._release_sendable_temps(MessageChain([_img_comp]))
 
     @filter.command(
         "nsfw检测",
@@ -18954,6 +19045,21 @@ class ComfyUIDrawPlugin(Star):
             self._record_llm_token("agent_draw", model, response, event)
         except Exception as e:
             logger.warning(f"【统计·token】 记录画图主对话用量失败: {e}")
+
+    # v8.16.1：走框架结果链（event.chain_result / yield）发出的图，插件自己拿不到
+    # 发送完成时机；AstrBot 在 respond.stage 真正发完后触发本钩子，此时 result 尚未
+    # 清空，按链里的 Image 组件删掉 avif→png 副本。老版本没有该钩子时退化为普通方法，
+    # 临时副本仍由 _cleanup_temp 的 keep_temp_hours 兜底清理。
+    @_hook_register("after_message_sent")
+    async def _cleanup_sent_image_temps(self, event: AstrMessageEvent) -> None:
+        """消息已交付平台：删掉本次结果链用到的转码副本。"""
+        try:
+            _result = event.get_result()
+            _chain = getattr(_result, "chain", None) if _result is not None else None
+            if _chain:
+                self._release_sendable_temps(_chain)
+        except Exception as e:
+            logger.debug(f"【发图】 发送后清理异常（忽略）: {e}")
 
     # 用 _hook_register 安全注册：老版本 AstrBot 没有 on_decorating_result 时退化为普通方法，
     # 不会在 import 期炸掉整个插件（此时合并功能自动失效，图片仍会立即发出）。

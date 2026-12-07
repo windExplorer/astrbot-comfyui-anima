@@ -26,6 +26,8 @@ AstrBot 的 ComfyUI 绘图插件。可通过**指令**或**与 AI 对话**触发
 - `gallery.db`：SQLite 索引库（图片元数据 + 语义标签）
 
 > 成品图经过内容寻址后从 `temp/` 移动（os.replace）到 `gallery/`，因此 `temp/` 不会与画廊重复占空间。模型本身不会、也不需要接触任何本地文件路径——发图由插件在本地用 `event.send(Image(file=绝对路径))` 完成。
+>
+> v8.16.1 起，avif（及开启开关时的 webp）转出的 png 副本会在消息真正发出后立刻删除：直发链路发完即删，走框架结果链的由 `after_message_sent` 钩子兜底；图库里的原始 avif 与其它下载中转仍按 `keep_temp_hours` 清理。
 
 ## 配置（插件配置页）
 

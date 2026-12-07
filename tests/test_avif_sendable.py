@@ -1,10 +1,11 @@
-"""AVIF 发图兼容自检（v8.14.9）。
+"""AVIF 发图兼容自检（v8.14.9 / v8.16.1）。
 
 QQ（NapCat highway / QQ 官方机器人）只接受 jpg/png/gif/webp/bmp，avif 会被
 服务端拒收并报 `highway upload error_code=921`。这里用 ast 从 main.py 摘出
-两个纯函数单独执行，本地无需 astrbot 运行时即可验证：
-  · _sniff_image_ext      —— 按魔数定后缀（防止 avif 字节被存成 .png）
-  · _sendable_image_path  —— 发送前 avif 恒定转 png、webp 按开关
+纯函数单独执行，本地无需 astrbot 运行时即可验证：
+  · _sniff_image_ext        —— 按魔数定后缀（防止 avif 字节被存成 .png）
+  · _sendable_image_path    —— 发送前 avif 恒定转 png、webp 按开关，并登记副本
+  · _release_generated_images —— 发送后只删消息链里用到的转码副本，原图不动
 
 跑法：python tests/test_avif_sendable.py
 """
@@ -55,10 +56,18 @@ class _FakePIL:
         return _FakeIm()
 
 
+class Image:
+    """模拟 AstrBot Image 组件：同时带 path 与 file:// URI。"""
+
+    def __init__(self, path):
+        self.path = str(path)
+        self.file = Path(path).as_uri()
+
+
 def _load_helpers() -> dict:
     src = (ROOT / "main.py").read_text(encoding="utf-8-sig")
     tree = ast.parse(src)
-    want = {"_sniff_image_ext", "_sendable_image_path"}
+    want = {"_sniff_image_ext", "_sendable_image_path", "_release_generated_images"}
     nodes = [
         n for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name in want
@@ -75,6 +84,7 @@ def main():
     ns = _load_helpers()
     sniff = ns["_sniff_image_ext"]
     sendable = ns["_sendable_image_path"]
+    release = ns["_release_generated_images"]
 
     # ── 魔数识别：avif 的 ftyp brand 必须在 8:12 ──────────────────
     assert sniff(b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1avif") == ".avif"
@@ -89,10 +99,20 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         avif = Path(td) / "x.avif"
         avif.write_bytes(b"\x00\x00\x00\x18ftypavif")
-        out = sendable(str(avif), td)
+        created = []
+        out = sendable(str(avif), td, on_created=created.append)
         assert out.endswith(".png") and out != str(avif), "avif 必须转 png 副本"
+        assert created == [out], "生成的副本必须登记，供发送后删除"
         assert Path(out).read_bytes().startswith(b"\x89PNG"), "副本必须是真 PNG 字节"
         assert avif.read_bytes().startswith(b"\x00\x00\x00\x18ftypavif"), "归档原图不能被动"
+
+        # ── 发送后清理：只删消息链里用到的副本，原图与其它临时文件不动 ──
+        tracked = {out}
+        assert release([Image(avif)], tracked) == [], "原图组件不得触发删除"
+        assert tracked == {out} and Path(out).exists(), "未发送的副本要保留"
+        assert release([Image(out)], tracked) == [out], "链里的临时 png 必须删除"
+        assert not Path(out).exists() and tracked == set(), "删完要从登记表移除"
+        assert avif.read_bytes().startswith(b"\x00\x00\x00\x18ftypavif"), "原图始终不能被改动"
 
         webp = Path(td) / "x.webp"
         webp.write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
@@ -103,7 +123,7 @@ def main():
         png.write_bytes(b"\x89PNG\r\n\x1a\n")
         assert sendable(str(png), td) == str(png), "png 必须原样发送"
 
-    print("OK: AVIF 魔数识别 / 发图转码 / 归档原图保护 全部通过")
+    print("OK: AVIF 魔数识别 / 发图转码 / 登记 / 发后清理 / 归档原图保护 全部通过")
 
 
 if __name__ == "__main__":

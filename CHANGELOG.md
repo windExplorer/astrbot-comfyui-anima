@@ -4,6 +4,20 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.1（avif 转出的 png 发完就删，不再堆在 temp 里等 24 小时）
+
+**现象**：v8.14.9 起 avif 会在发送前转成 png 副本，但这些副本没有任何即时清理逻辑——它们和 ComfyUI 下载中转一起躺在 `temp/`，只能等 `keep_temp_hours`（默认 24 小时）到期才被 `_cleanup_temp()` 扫掉。用户希望发完即删。
+
+**根因**：副本生成在 `_sendable_image_path()`，而发送分散在两条链路：① 插件直接 `event.send()` 的消息链；② `yield event.chain_result()` / `event.chain_result()` 交给框架 respond.stage 发送。插件此前没有任何「发送完成」回调，也就无从在正确时机删文件；若在构造 Image 组件时就删，适配器还没读完文件，图会发丢。
+
+**修复**：
+- `main.py`：新增模块级 `_release_generated_images(chain, tracked)`——只删除「已登记为转码副本」且「确实出现在本次消息链 Image 组件里」的路径；原 avif 归档、其它 temp 文件、仍在编排中的图一律不动，并顺带清掉已失效的登记项。
+- `_sendable_image_path()` 增加可选 `on_created` 回调：`_img()` / `_sendable_path()` 统一传入 `_remember_sendable_temp()`，副本一生成就登记；未传回调时保持旧行为，不影响复用方。
+- 直发链路 `_send_image_with_recall()` 与图库取图直发处加 `finally` 清理，发送成功或失败都立即删副本；不等待自动撤回任务结束（撤回只操作平台消息 id，不读本地文件）。
+- 走框架结果链的图用 `_hook_register("after_message_sent")` 注册钩子：AstrBot 在 respond.stage 真正交付消息后、清空 result 前回调，此时按 `event.get_result().chain` 清理；老版本没有该钩子时退化为普通方法，仍由 `keep_temp_hours` 兜底。
+- `_cleanup_temp()` 顺带丢弃文件已不存在的登记项，避免集合长期残留陈旧路径。
+- `tests/test_avif_sendable.py`：新增登记回调与「只删链内副本、原图不动、未发送的副本保留」断言；`py_compile` 与相关发图自检通过。`test_merge_ai_reply.py` 的 `test_merge()` 在 HEAD 上即因测试桩缺 `_img` 而失败，与本版无关。
+
 ## v8.16.0（LoRA 可批量停用/启用；停用的工作流关联 LoRA 不再加载）
 
 **需求**：LoRA 库条目需要「全局停用」总闸——一次性停用多个 LoRA 后，所有工作流（含工作流 JSON 里写死的内置 `LoraLoader`）都不再加载它们，不必逐个工作流改 `loras_text`。
