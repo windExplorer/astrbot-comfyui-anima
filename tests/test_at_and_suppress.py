@@ -256,8 +256,41 @@ def test_fallback_caption():
     print("== 默认配文兜底（内置默认/多句随机/留空不加） OK")
 
 
+def test_draw_report_plan():
+    """v8.16.3：文件信息开关打开后必须真的输出（并入图片或单独一条）。"""
+    fn = _load_methods(("_draw_report_plan",))["_draw_report_plan"]
+
+    class S:
+        def __init__(self, show, cap):
+            self.show = show
+            self.cap = cap
+
+        def _cfg(self, key, default=None):
+            return self.show if key == "show_draw_report" else default
+
+        def _cfg_image_caption(self):
+            return self.cap
+
+        def _draw_report_text(self, *a):
+            return "文件信息文本"
+
+    def plan(show, cap):
+        return fn(S(show, cap), "x", 1, 1, 0)
+
+    assert plan(False, {"enabled": True, "merge_draw_report": True}) == ("", "")
+    assert plan(True, {"enabled": True, "merge_draw_report": True}) == ("文件信息文本", "")
+    assert plan(True, {"enabled": True, "merge_draw_report": False}) == ("", "文件信息文本")
+    assert plan(True, {"enabled": False, "merge_draw_report": True}) == ("", "文件信息文本")
+
+    src = _source()
+    assert src.count("_draw_report_plan(") >= 3, "ComfyUI 与平台链路都要接线"
+    assert "not _standalone_rpt" in src, "结果卡必须给已输出的文件信息让位"
+    print("== 出图文件信息开关（开必输出 / 并入或单独 / 卡片让位） OK")
+
+
 if __name__ == "__main__":
     test_at_prefix()
     test_suppress_reply()
     test_fallback_caption()
-    print("群聊出图：@ 触发者 + 抑制重复回复 + 默认配文 全部通过")
+    test_draw_report_plan()
+    print("群聊出图：@ 触发者 + 抑制重复回复 + 默认配文 + 文件信息 全部通过")

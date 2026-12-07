@@ -7042,6 +7042,22 @@ class ComfyUIDrawPlugin(Star):
             logger.warning(f"【出图·报告】 生成小报告失败（不影响出图）: {_e}")
             return ""
 
+    def _draw_report_plan(self, img_path, w, h, draw_start) -> tuple[str, str]:
+        """决定文件信息怎么发：返回 (并入图片配文的文本, 需单独发送的文本)。
+
+        v8.16.3：开关打开后必须真的输出文件信息。开图文消息且允许合并时并入
+        图片那条；否则单独发一条。返回 ("", "") 表示本轮不输出。
+        """
+        if not self._cfg("show_draw_report", False):
+            return "", ""
+        _rpt = self._draw_report_text(img_path, w, h, draw_start)
+        if not _rpt:
+            return "", ""
+        _cap = self._cfg_image_caption()
+        if _cap.get("enabled", True) and _cap.get("merge_draw_report", True):
+            return _rpt, ""
+        return "", _rpt
+
     def _build_image_caption(self, caption: str, report_text: str) -> str:
         """拼出随图发送的文字（配文 + 可选出图报告），按配置做长度截断。"""
         _parts = [p for p in ((caption or "").strip(), (report_text or "").strip()) if p]
@@ -8374,12 +8390,17 @@ class ComfyUIDrawPlugin(Star):
                 # 不再依赖只有真实会话事件才有的 event.chain_result。
                 yield None, _send_img_path
                 continue
+            # v8.16.3：开关打开后必须输出文件信息；并入图片或单独一条。
+            _merge_rpt, _standalone_rpt = self._draw_report_plan(
+                img_path, _w, _h, _draw_start)
             _cap_text = ""
             _cap_src = ""
             if self._cfg_image_caption().get("enabled", True):
-                _cap_text = self._build_image_caption(caption, "") if caption else ""
-                _cap_src = "AI 配文" if _cap_text else ""
-                if not _cap_text:
+                _cap_text = self._build_image_caption(caption, _merge_rpt)
+                if _cap_text:
+                    _cap_src = ("AI 配文" if (caption or "").strip()
+                                else ("出图小报告" if _merge_rpt else "默认配文"))
+                else:
                     _cap_text, _cap_src = self._fallback_caption()
             if _cap_text:
                 _cap_result = event.chain_result(
@@ -8402,33 +8423,39 @@ class ComfyUIDrawPlugin(Star):
                     self._maybe_at_prefix(event, [self._img(_send_img_path)])
                 ), _send_img_path
 
+            if _standalone_rpt:
+                await self._send(event, _standalone_rpt)
+
         # 出图结果卡（平台，v7.3.0）：与 ComfyUI 链路同构——结果信息给卡片。
         if _ok_sent:
             try:
                 self._card_module().bump_today(self.data_dir, ok=True)
             except Exception:
                 pass
-            try:
-                _lv = locals()
-                _plat_cost = time.time() - _draw_start
-                await self._send_draw_card(event, {
-                    "kicker": self._card_kicker(platform_name=pname, model=model),
-                    "workflow": f"{pname} · 文生图",
-                    "right_top": f"耗时 {_plat_cost:.1f} 秒",
-                    "device": self._card_device(platform_name=pname),
-                    "today": self._card_today(),
-                    "loras": [],
-                    # v7.4.9：结果卡只报结果（尺寸 / 大小 / 格式 / 耗时），不重复平台卡参数
-                    "params": self._card_chips([
-                        ("尺寸", f"{_lv.get('_real_w') or _w}×{_lv.get('_real_h') or _h}"),
-                        ("大小", self._file_size_note(img_path)),
-                        ("格式", self._file_format_note(img_path)),
-                        ("耗时", f"{_plat_cost:.1f} 秒"),
-                    ]),
-                    "prompt": "",
-                }, "done")
-            except Exception as _ce:
-                logger.warning(f"【出图卡片】 平台结果卡构建失败（忽略）: {_ce}")
+            if _merge_rpt or _standalone_rpt:
+                logger.debug("【出图卡片】 平台结果卡跳过：文件信息已由小报告输出")
+            else:
+                try:
+                    _lv = locals()
+                    _plat_cost = time.time() - _draw_start
+                    await self._send_draw_card(event, {
+                        "kicker": self._card_kicker(platform_name=pname, model=model),
+                        "workflow": f"{pname} · 文生图",
+                        "right_top": f"耗时 {_plat_cost:.1f} 秒",
+                        "device": self._card_device(platform_name=pname),
+                        "today": self._card_today(),
+                        "loras": [],
+                        # v7.4.9：结果卡只报结果（尺寸 / 大小 / 格式 / 耗时），不重复平台卡参数
+                        "params": self._card_chips([
+                            ("尺寸", f"{_lv.get('_real_w') or _w}×{_lv.get('_real_h') or _h}"),
+                            ("大小", self._file_size_note(img_path)),
+                            ("格式", self._file_format_note(img_path)),
+                            ("耗时", f"{_plat_cost:.1f} 秒"),
+                        ]),
+                        "prompt": "",
+                    }, "done")
+                except Exception as _ce:
+                    logger.warning(f"【出图卡片】 平台结果卡构建失败（忽略）: {_ce}")
 
         logger.info(
             f"【绘图·完成】平台={ptype}({pname}) seed={seed} 尺寸={_w}x{_h} "
@@ -10869,25 +10896,24 @@ class ComfyUIDrawPlugin(Star):
                             )
                             _nsfw_blocked = True
                     # ── 图文消息：把配文 / 出图报告与图片合成【一条】消息 ──────────
-                    # 必须在发图前算好（旧逻辑是发图后单独发一条）。报告并入后不再重复发送。
-                    _report_merged = False
+                    # v8.16.3：show_draw_report 打开后必须真的输出文件信息——能并进图片
+                    # 就并入，不能并入就单独发一条；结果卡让位，避免同一信息出现两次。
+                    _merge_rpt, _standalone_rpt = (
+                        self._draw_report_plan(img_path, w, h, _draw_start)
+                        if not _nsfw_blocked else ("", "")
+                    )
+                    _report_merged = bool(_merge_rpt)
                     _cap_text = ""
                     _cap_src = ""
-                    if not _nsfw_blocked and (self._cfg_image_caption().get("enabled", True)):
-                        _rpt = ""
-                        # v7.3.0：结果信息改由卡片承担时，就别再并进配文（否则同一信息出现两次）
-                        if (self._cfg("show_draw_report", False)
-                                and self._cfg_image_caption().get("merge_draw_report", True)
-                                and not self._card_would_send(event, "done")):
-                            _rpt = self._draw_report_text(img_path, w, h, _draw_start)
-                            if _rpt:
-                                _report_merged = True
-                        _cap_text = self._build_image_caption(caption, _rpt)
+                    if self._cfg_image_caption().get("enabled", True):
+                        _cap_text = self._build_image_caption(caption, _merge_rpt)
                         if _cap_text:
-                            _cap_src = "AI 配文" if (caption or "").strip() else "出图小报告"
+                            _cap_src = (
+                                "AI 配文" if (caption or "").strip()
+                                else ("出图小报告" if _merge_rpt else "默认配文")
+                            )
                         else:
-                            # v7.7.48：AI 没填 caption（很常见）→ 用配置的默认配文兜底，
-                            # 否则图片消息里一个字都没有，用户看到的仍像「图 + 另一条文字」。
+                            # v7.7.48：AI 没填 caption（很常见）→ 用配置的默认配文兜底。
                             _cap_text, _cap_src = self._fallback_caption()
                     if external:
                         # v7.8.5：外部插件调用由调用方自己发图——这里不构造发送链，
@@ -10921,6 +10947,11 @@ class ComfyUIDrawPlugin(Star):
                             yield event.chain_result(
                                 self._maybe_at_prefix(event, [self._img(_send_img_path)])
                             ), _send_img_path
+
+                    if _standalone_rpt and not external:
+                        # 图文消息关闭或 merge_draw_report=false 时，文件信息单独发一条。
+                        # external 由调用方自己发图，本插件不代发任何消息。
+                        await self._send(event, _standalone_rpt)
 
                     # 出图成功业务日志（仅成功发送时打印用户信息，被 NSFW 拦截的图不发）
                     if not _nsfw_blocked:
@@ -11013,10 +11044,11 @@ class ComfyUIDrawPlugin(Star):
                     # 出图结果卡（v7.3.0）：出图结果信息由文字小报告改为卡片。
                     # v7.4.1：开关改为卡片配置的「出图完成发结果卡」(result_enabled，默认开)
                     # ——此前误留成旧开关 show_draw_report（默认关），于是「开了也不发」。
-                    # 若上面已把报告并进图片那条消息（图文消息）则不再重复发；
-                    # 卡片画不出来时退回原来的文字小报告，保证结果信息一定送达。
+                    # v8.16.3：show_draw_report 打开后文件信息已并入图片或单独发出，
+                    # 这里直接让位，避免同一信息出现两次；卡片渲染失败才由报告兜底。
                     _card_done_want = self._card_would_send(event, "done")
-                    if not _nsfw_blocked and not _report_merged and _card_done_want:
+                    if (not _nsfw_blocked and not _report_merged and not _standalone_rpt
+                            and _card_done_want):
                         _rpt_text = ""
                         try:
                             _rpt_text = self._draw_report_text(img_path, w, h, _draw_start)
