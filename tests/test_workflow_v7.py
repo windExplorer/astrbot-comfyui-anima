@@ -909,6 +909,61 @@ def test_dynamic_size_switch_and_limits():
     print("== 25. 尺寸开关三态决策 + 全局尺寸硬上限 OK")
 
 
+def test_llm_workflow_img2img_tag():
+    """comfyui_workflows 的 [支持图生图] 必须认 v7 基础工作流的 img2img 注记（v8.16.6）。
+
+    线上反馈：名为「qw21t图生图」的 v7 工作流在 WebUI 卡片上显示「图生图/多参」，
+    但 LLM 工具只看配置里的 image_node（v7 条目没这个字段），把它标成 [仅文生图]，
+    于是 bot 拒绝用它做图生图并回退到默认工作流。
+    """
+    import ast
+    import textwrap
+
+    src = Path(REPO, "main.py").read_text(encoding="utf-8-sig")  # main.py 带 BOM
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and n.name == "_wf_supports_img2img")
+    seg = ast.get_source_segment(src, fn) or ""
+    ns = {"logger": type("L", (), {"debug": staticmethod(lambda *a, **k: None)})()}
+    exec(textwrap.dedent(seg), ns)  # noqa: S102
+    check = ns["_wf_supports_img2img"]
+
+    class FakeStore:
+        def __init__(self, recs):
+            self.recs = recs
+
+        def get(self, base_id):
+            if base_id == 999:
+                raise RuntimeError("db gone")
+            return self.recs.get(base_id)
+
+    class FakePlugin:
+        workflow_store = FakeStore({
+            1: {"roles": {"kind": "img2img", "image_node": "11"}},
+            2: {"roles": {"kind": "t2i", "image_node": None}},
+            3: None,
+        })
+
+    p = FakePlugin()
+    assert check(p, {"image_node": "7"}) is True                 # 旧版：配置里写了节点
+    assert check(p, {"base_id": "1"}) is True                    # v7：基础工作流解析为 img2img
+    assert check(p, {"base_id": "1", "image_node": "  "}) is True
+    assert check(p, {"base_id": "2"}) is False                   # v7：基础工作流是文生图
+    assert check(p, {"base_id": "3"}) is False                   # 记录不存在 → 降级
+    assert check(p, {"base_id": "999"}) is False                 # 读库异常 → 降级
+    assert check(p, {"name": "无来源"}) is False
+    assert check(p, None) is False
+    # 新助手必须真的接进三个调用点，防止以后有人改回只看 image_node
+    assert src.count("_wf_supports_img2img(") >= 4, src.count("_wf_supports_img2img(")
+    llm_wfs = next(n for n in ast.walk(tree)
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "llm_workflows")
+    llm_src = ast.get_source_segment(src, llm_wfs) or ""
+    assert "self._wf_supports_img2img(w)" in llm_src
+    assert 'w.get("image_node")' not in llm_src
+    print("== 26. 新版图生图工作流在 LLM 工具里的 [支持图生图] 标记 OK")
+
+
 if __name__ == "__main__":
     test_parse_std()
     test_parse_reject_multi_sampler()
@@ -935,4 +990,5 @@ if __name__ == "__main__":
     test_parse_qwen21_edit_sample()
     test_parser_version_autoreparse()
     test_dynamic_size_switch_and_limits()
-    print("\n基础工作流体系测试全部通过（25 组）")
+    test_llm_workflow_img2img_tag()
+    print("\n基础工作流体系测试全部通过（26 组）")

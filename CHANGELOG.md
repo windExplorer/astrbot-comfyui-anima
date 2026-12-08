@@ -4,6 +4,17 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.6（新版图生图工作流被 LLM 工具误标成「仅文生图」）
+
+**现象**：用户让 bot 用「qw21t图生图」做图生图（WebUI 卡片上明确标着「图生图 / 多参 / v7」），bot 却回「这个工作流标记的是 [仅文生图]，不支持图生图……要不要我用「动漫图生图」帮你试」，直接放弃了用户指定的工作流。
+
+**根因**：`main.py` 的 `llm_workflows`（`comfyui_workflows` 工具实现）判断能否图生图时只看出图工作流配置里的 `image_node`。这个字段是旧版条目的写法；v7 条目只有 `base_id`，图生图能力在基础工作流解析注记 `roles.kind == "img2img"` 里。WebUI 的 `wfIsImg2Img()` 早在 v7.7.22 就按 `base_id → roles.kind` 判断，但后端工具没同步，于是所有新版图生图工作流在 LLM 眼里都是 `[仅文生图]`。同一套只看 `image_node` 的判断还存在于 `llm_draw` 与 `_resolve_workflow_for` 的 per-item 工作流决策里，会把用户点名的新版图生图工作流悄悄替换成默认图生图工作流。
+
+**修复**：
+- `main.py` 新增 `_wf_supports_img2img(wf)`：旧版看 `image_node`，新版按 `base_id` 读基础工作流注记（`roles.kind == "img2img"` 或 `roles.image_node` 非空），读库失败安全降级为 False；与 WebUI 展示口径一致。
+- `llm_workflows` / `llm_draw` 主判定 / `_resolve_workflow_for` 三处统一改用该助手，`comfyui_workflows` 现在会给新版图生图工作流打上 `[支持图生图]`；LLM 点名这类工作流时不再被回退成默认工作流。
+- `tests/test_workflow_v7.py` 新增第 26 组守卫：AST 抽出助手单测旧版节点 / v7 img2img / v7 t2i / 缺记录 / 读库异常 / 空输入，并静态守卫三个调用点真的接了新助手；`compileall` 通过。
+
 ## v8.16.5（在线生图：AVIF 成品在会话成果条与中心画布不显示）
 
 **现象**：在线生图工作台生成 AVIF 后，「本次会话」缩略图条和中心画布空白；点「大图」和右栏「最近成品」却能正常看到同一张图。

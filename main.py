@@ -2924,6 +2924,34 @@ class ComfyUIDrawPlugin(Star):
     def _workflows(self) -> list[dict]:
         return self._ensure_stable_ids("workflows", "workflow_id", "wf_", "工作流")
 
+    def _wf_supports_img2img(self, wf: dict | None) -> bool:
+        """工作流能否做图生图（旧版条目看 image_node，v7 新版看 base_id 指向的基础工作流）。
+
+        v7 条目本身没有 image_node 字段，图生图能力由基础工作流解析出的
+        ``roles.kind`` / ``roles.image_node`` 决定（与 WebUI 的 wfIsImg2Img 同口径）。
+        只按配置里的 image_node 判断会把新版图生图工作流在 comfyui_workflows 里
+        错标成 [仅文生图]，LLM 进而拒绝使用并回退默认图生图工作流（v8.16.6）。
+        读取基础工作流失败时安全降级为 False，不影响其余工作流展示。
+        """
+        if not isinstance(wf, dict):
+            return False
+        if str(wf.get("image_node") or "").strip():
+            return True
+        base_id = str(wf.get("base_id") or "").strip()
+        store = getattr(self, "workflow_store", None)
+        if not base_id.isdigit() or store is None:
+            return False
+        try:
+            rec = store.get(int(base_id))
+            roles = (rec or {}).get("roles") or {}
+            return (
+                str(roles.get("kind") or "").lower() == "img2img"
+                or bool(str(roles.get("image_node") or "").strip())
+            )
+        except Exception as _e:
+            logger.debug(f"【工作流】 读取基础工作流 {base_id} 的图生图标记失败: {_e}")
+            return False
+
     @staticmethod
     def _new_stable_id(prefix: str, taken: set[str]) -> str:
         """生成不冲突的短 ID（前缀 + 8 位小写十六进制，如 wf_1a2b3c4d）。"""
@@ -17216,14 +17244,15 @@ class ComfyUIDrawPlugin(Star):
         if is_img2img and img2img_workflow and img2img_workflow.strip():
             resolved = img2img_workflow.strip()
         elif is_img2img and workflow and workflow.strip():
-            # 图生图但只显式指定了文生图工作流：若它具备图生图能力（image_node 已配置
+            # 图生图但只显式指定了文生图工作流：若它具备图生图能力（旧版 image_node
+            # 已配置 / 新版引用的基础工作流是 img2img，见 _wf_supports_img2img，
             # 或命中默认图生图工作流）则直接用，否则回退默认图生图工作流。
             _req_wf_name = workflow.strip()
             _req_wf_cfg = next(
                 (w for w in self._workflows() if (w.get("name") or "").strip() == _req_wf_name),
                 None,
             )
-            _req_has_image_cfg = bool(_req_wf_cfg and (_req_wf_cfg.get("image_node") or "").strip())
+            _req_has_image_cfg = self._wf_supports_img2img(_req_wf_cfg)
             _default_i2i = (self._pick_default_workflow_name(is_img2img=True) or "").strip()
             if _req_has_image_cfg or (_req_wf_name and _req_wf_name == _default_i2i):
                 resolved = _req_wf_name
@@ -18245,27 +18274,27 @@ class ComfyUIDrawPlugin(Star):
             # LoadImage 节点、无法做图生图。此时应优先用配置的「默认图生图工作流」，
             # 而不是直接把 LLM 传来的文生图工作流名当图生图工作流用（否则会因缺
             # 图加载节点而报错，见「工作流没有 LoadImage 类节点」）。
-            # 判断依据：该工作流配置里显式填了 image_node（用户配它就是要做图生图），
-            # 或它本身命中配置的默认图生图工作流 → 视为具备图生图能力，直接使用；
-            # 否则回退到按「风格优先级 + 图生图」选定的默认图生图工作流。
+            # 判断依据：该工作流具备图生图能力（旧版填了 image_node，或新版引用的
+            # 基础工作流解析为 img2img——见 _wf_supports_img2img），或它本身命中配置的
+            # 默认图生图工作流 → 直接使用；否则回退按「风格优先级 + 图生图」选的默认。
             _req_wf_name = workflow.strip()
             _req_wf_cfg = next(
                 (w for w in plugin._workflows() if (w.get("name") or "").strip() == _req_wf_name),
                 None,
             )
-            _req_has_image_cfg = bool(_req_wf_cfg and (_req_wf_cfg.get("image_node") or "").strip())
+            _req_has_image_cfg = plugin._wf_supports_img2img(_req_wf_cfg)
             _default_i2i = (plugin._pick_default_workflow_name(is_img2img=True) or "").strip()
             if _req_has_image_cfg or (_req_wf_name and _req_wf_name == _default_i2i):
                 resolved_wf = _req_wf_name
                 logger.info(
                     f"【工具·llm_draw】 图生图：LLM 指定工作流「{_req_wf_name}」具备图生图能力"
-                    f"（image_node 已配置或命中默认图生图工作流），直接使用"
+                    f"（配置/基础工作流注记支持图生图，或命中默认图生图工作流），直接使用"
                 )
             else:
                 resolved_wf = _default_i2i or None
                 logger.info(
                     f"【工具·llm_draw】 图生图：LLM 指定工作流「{_req_wf_name}」为文生图工作流"
-                    f"（无 image_node 配置），回退到默认图生图工作流「{resolved_wf or '默认'}」"
+                    f"（配置/基础工作流注记均无图生图能力），回退到默认图生图工作流「{resolved_wf or '默认'}」"
                 )
         else:
             resolved_wf = (workflow or "").strip() or None
@@ -20126,7 +20155,9 @@ class ComfyUIDrawPlugin(Star):
         ]
         for w in workflows:
             name = w.get("name", "(未命名)")
-            has_image = bool((w.get("image_node") or "").strip())
+            # v8.16.6：新版工作流靠 base_id 引用基础工作流，图生图能力要从解析注记取，
+            # 不能只看配置里的 image_node（旧版字段）——否则新版图生图工作流会被错标。
+            has_image = self._wf_supports_img2img(w)
             img_tag = " [支持图生图]" if has_image else " [仅文生图]"
             anima = " 【Anima】" if w.get("is_anima") else ""
             bm = (w.get("base_model") or "").strip()
