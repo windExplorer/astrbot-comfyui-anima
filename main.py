@@ -9305,18 +9305,6 @@ class ComfyUIDrawPlugin(Star):
             negative = _default_neg
             logger.info(f"【提示词】 用户未提供负向提示词，使用工作流固定负向提示词")
 
-        # v8.16.7：ComfyUI 链路补齐「默认负向」兜底，与 NAI/OpenAI 平台链路同口径
-        # （平台链路见上方 _do_draw_nai_style 的 default_negative / enabled_negative_text）。
-        # 此前 comfyui_draw 的 docstring 承诺「用户没给负向时插件会照常套用默认负面词，
-        # 你不用管」，但 ComfyUI 链路根本没实现——LLM 信了这句就不传 negative_prompt，
-        # 于是负向节点/摘要/图库归档/大图详情四处全空。现按同一优先级兜底：
-        #   调用方显式传入 > 工作流固定负向 > 平台「负面词模板」里启用的条目
-        # 合并模板走 enabled_negative_text()（逗号连接、去重保序）；未启用任何模板时仍为空。
-        if not (negative or "").strip():
-            negative = self._platform_store().enabled_negative_text()
-            if negative:
-                logger.info(f"【负面词】 ComfyUI 链路套用启用的负面词模板 → {negative[:60]}")
-
         # 加载工作流 JSON
         # temp 清理做节流：同步扫 temp 目录 + 图库 LRU 不必每次出图都跑（大图库下会阻塞
         # 事件循环、拖慢整个出图准备阶段）。默认至少间隔 600s 才真正清一次。
@@ -9346,6 +9334,27 @@ class ComfyUIDrawPlugin(Star):
                                           cost=time.time() - _draw_start),
             )
             return
+
+        # v8.16.8：negative 为空时，把工作流 JSON 负向节点里写死的词读回 negative 变量。
+        # 出图链路只在 `if negative:` 时覆盖负向节点（见下方注入段）；negative 为空时
+        # 并不写节点，JSON 里的负向词本来就原样送进 ComfyUI、其实「用上了」。但摘要、
+        # 图库归档、大图详情记的都是 negative 变量（空串），于是显示为空、误以为没用上。
+        # 这里把 JSON 里的真实值读回变量，让展示与出图一致；写回同值到节点 harmless。
+        # 边界：① 工作流固定负向 _default_neg 已赋值时跳过（固定 > JSON 原值）；
+        #       ② 正负共用同一写入点（_neg_injection_conflicts）时跳过——那类工作流
+        #          （Z-Image/Qwen ConditioningZeroOut）没有独立负向，读回会把正向词读成负向。
+        if not (negative or "").strip() and not self._neg_injection_conflicts(wf):
+            _nn = str((wf.get("negative_node") or "")).strip()
+            _nf = (str((wf.get("negative_field") or "").strip()) or "text").lower()
+            _nnode = workflow_builder._get_node(prompt, _nn) if _nn else None
+            if _nnode is not None:
+                _nv = (_nnode.get("inputs") or {}).get(_nf)
+                if isinstance(_nv, str) and _nv.strip():
+                    negative = _nv.strip()
+                    logger.info(
+                        f"【负面词】 未提供负向，沿用工作流 JSON 负向节点 "
+                        f"{_nn}.{_nf} 的写死值 → {negative[:60]}"
+                    )
 
         # LLM 改写/翻译提前发起：这是出图前最耗时的一步（动辄数秒）。提前起 task 后可与
         # 下方「参考图上传」并行，少等一段串行时间；结果在提示词定稿处统一 await。
@@ -17520,7 +17529,7 @@ class ComfyUIDrawPlugin(Star):
           （**质量词不用你写**，插件会按底模自动补；见下方「细节密度」一节）。
         - NAI 平台：提示词里已经带 artist: 画师串时，artist 也按用户原样传，
           插件默认**不会**再补任何画师串（提示词自带或你显式传的都算已指定）。
-        - 负面提示词不同：用户没给负向时，插件会照常套用平台/插件里启用的默认负面词，你不用管。
+        - 负面提示词不同：用户没给负向时，插件会沿用当前工作流自带的负向词（工作流 JSON 里写死的），你不用管；只有你确实想覆盖它时才传 negative_prompt。
         - 采样器写法直接用用户给的原字符串（如 dpm++2msde / DPM++ 2M SDE Karras），
           插件会自动归一成 NAI 内部名，末尾的 Karras 等调度词会被识别成噪声调度。
 
