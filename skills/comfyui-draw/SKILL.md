@@ -266,7 +266,11 @@ Anima 参考插件（源码在 `_Refs/anima-master`）对多人的参考插件�
 | 动漫 / 二次元 | Anima | **必须英文标签**（如 `1girl, solo, white dress, beach, backlight`），开头固定加「画质前缀」（见下节），禁止中文 |
 
 - 不确定类型时不传 workflow 用默认，并按默认工作流的类型写（通常真人→中文）。
-- 负向提示词同样遵循语言规则。
+- ★**负面提示词必须主动写，不要留空**：每次出图都传 `negative_prompt`，别指望插件或工作流兜底。按底模风格给：
+  - **标签系**（Anima/Illustrious/Pony/SD15/SDXL）：英文负向 tag 串，如 `worst quality, low quality, normal quality, lowres, blurry, bad anatomy, bad hands, missing fingers, extra digits, cropped, jpeg artifacts`，不写自然语言句子；
+  - **自然语言系**（flux/qwen/z-image/krea）：多为 CFG=1/理解式、不吃负向，这类可留空，别硬塞标签（可能被当文字画出来）；
+  - **多人画面**：额外并入 `twins, duplicate characters, fused characters, merged bodies, extra limbs`；⛔负向里绝不要出现 `solo / 1girl / 2girls` 这类人数词。
+  - 仅当用户原样贴出图参数块、明确给了 `Negative prompt:` 时逐字照抄；其余情况自己写。
 - **动漫标签翻译（重要）**：当需要把中文动漫/二次元描述改写为英文 Danbooru 标签时，只要工具列表里有 danbooru MCP（名含 `danbooru` / `tag` / `标签`），**务必优先调用它**查询/确认标准标签（唯一正确来源），不要仅凭记忆臆造、也不要原样透传中文。⛔**禁止联网抓取 danbooru 官网 / 镜像查标签**。确认没有该 MCP 工具时才用你自己的翻译能力改写。**涉及具体角色时先走上面的「角色/作品的处理顺序」**，并且只写角色/作品 tag、不再补任何外观标签。
   - **查到的标签若含括号，填进 prompt 前必须写成 CLIP 安全形式**：`belle (zenless zone zero)` → `belle \(zenless zone zero\)`，因为 CLIP 把 `(` `)` 当注意力权重符号，不转义会拆坏标签、权重大乱。（插件对 anima 工作流会做一次兜底转义，但你不要依赖它。）MCP 返回什么就照抄什么。
 

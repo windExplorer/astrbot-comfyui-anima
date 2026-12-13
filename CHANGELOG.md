@@ -4,6 +4,18 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.16.9（让 LLM 主动写负面提示词：docstring / SKILL 口径从「可选、你不用管」改为「必须写」）
+
+**现象**：出图时 LLM 调 `comfyui_draw` 从不传 `negative_prompt`，大图详情负面词为空。问它原因，答「工作流默认带负面词、不传就自动套用，所以没写」。
+
+**根因**：问题在给 LLM 看的提示词措辞，不在出图链路。全仓库没有任何一处要求 LLM 主动写负向：`comfyui_draw` / `comfyui_img2img` 的 docstring 四处参数行都写 `negative_prompt: 负向提示词，可选，不填则留空`，正文还写「用户没给负向时插件会照常套用默认负面词，你不用管」「负向未传时 NAI 会自动套用插件已启用的负向模板」；`SKILL.md` 只有一句「负向提示词同样遵循语言规则」。LLM 完全照说明书办事，所以每次都不写。（`_llm_extract_args` 那两处「可选」是「从用户原话抽参数」的 schema，不是生成指引，保持不动。）
+
+**修复**：
+- `main.py`：`comfyui_draw` / `comfyui_img2img` 的 docstring 改为「负面提示词必须主动写」——标签系给英文负向 tag 串（worst quality / low quality / bad anatomy…），多人加畸形抑制词（twins / fused characters…），自然语言系 CFG=1 底模（flux/qwen/z-image/krea）可留空；仅用户原样贴参数块时逐字照抄。参数行从「可选，不填则留空」改为「默认要写，别留空」；删掉「你不用管 / 插件会套用 / NAI 自动套模板」三处代劳暗示。
+- `skills/comfyui-draw/SKILL.md`：把「负向提示词同样遵循语言规则」扩成完整的「必须主动写」规范（同上分风格举例）。
+- `tests/test_negative_prompt_guidance.py` 新增：AST 抽两个工具 docstring + 读 SKILL.md，守卫新口径、防止回退到「可选 / 插件代劳」。
+- `tests/test_llm_tool_docstrings.py` 通过（schema 仍可解析，参数数不变）；`compileall`、两个守卫测试通过。
+
 ## v8.16.8（纠正 v8.16.7：负向为空应沿用工作流自带词，而非套平台负面词模板）
 
 **现象**：v8.16.7 发布的「套用平台负面词模板」兜底方向错了——那个模板是 NAI/OpenAI 平台链路的配置，与 ComfyUI 出图无关。用户指出真正的需求：**没传负向时应该沿用基础工作流 JSON 里写死的负向词**（如节点 4 的 `worst quality, low quality...`），而不是拿平台模板去覆盖。

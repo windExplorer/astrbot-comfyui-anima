@@ -17529,7 +17529,11 @@ class ComfyUIDrawPlugin(Star):
           （**质量词不用你写**，插件会按底模自动补；见下方「细节密度」一节）。
         - NAI 平台：提示词里已经带 artist: 画师串时，artist 也按用户原样传，
           插件默认**不会**再补任何画师串（提示词自带或你显式传的都算已指定）。
-        - 负面提示词不同：用户没给负向时，插件会沿用当前工作流自带的负向词（工作流 JSON 里写死的），你不用管；只有你确实想覆盖它时才传 negative_prompt。
+        - ★负面提示词必须主动写（negative_prompt）：每次出图你都要写负向，不要指望插件或工作流兜底。按底模风格给——
+          · 标签系（anima/illustrious/noobai/pony/sd15/sdxl）：英文负向 tag 串，如 `worst quality, low quality, normal quality, lowres, blurry, bad anatomy, bad hands, missing fingers, extra digits, cropped, jpeg artifacts`，不要写自然语言句子；
+          · 自然语言系（flux/qwen/z-image/krea）：多数是 CFG=1 或理解式、不吃负向，这类可留空，不要硬塞标签体系（塞了可能被当文字画出来）；
+          · 多人画面：在上面基础上额外并入畸形抑制词 `twins, duplicate characters, fused characters, merged bodies, extra limbs`——但负向里绝不要出现 `solo / 1girl / 2girls` 这类人数词（会把人压回一个）。
+          仅当用户原样贴出图参数块、明确给了 Negative prompt 时逐字照抄；除此之外都要自己写。
         - 采样器写法直接用用户给的原字符串（如 dpm++2msde / DPM++ 2M SDE Karras），
           插件会自动归一成 NAI 内部名，末尾的 Karras 等调度词会被识别成噪声调度。
 
@@ -17649,7 +17653,9 @@ class ComfyUIDrawPlugin(Star):
         Args:
             prompt(string): 【必填】图像的正向提示词描述（中文或英文均可）。这是唯一必须填写的参数，
                 不要留空，也不要用自然语言包裹，直接给出画面描述文本。
-            negative_prompt(string): 负向提示词，可选，不填则留空。
+            negative_prompt(string): ★负向提示词，默认要写，别留空（详见上方「负面提示词必须主动写」）。
+                标签系写英文负向 tag 串（worst quality / low quality / bad anatomy 等），多人再加畸形抑制词；
+                仅自然语言系 CFG=1 底模（flux/qwen/z-image/krea）可留空；用户原样给了 Negative prompt 时逐字照抄。
             workflow(string): 文生图工作流名，可选；不确定就留空用默认（可先调 comfyui_workflows）。仅文生图用，图生图请填 img2img_workflow。
                 ★「用XX」消歧：XX 是平台（说了"平台"二字、点名平台名如 agnes/日日新/nai、或类型名 nai/openai/custom）→ 填 platform；
                 若 XX 命中 comfyui_workflows（工作流名/别名）→ 只填 workflow、platform 留空；拿不准宁可不填 platform。
@@ -17705,7 +17711,7 @@ class ComfyUIDrawPlugin(Star):
                 再叠一份平台默认串会两份打架、画风跑偏。所以——用户明确要画师串（「用XX画师串」「加画师串」）
                 时才传；用户已把画师串写进 prompt 时也不要传（插件检测到自带串也不会再补）。
                 （仅当管理员在该平台条目上打开了「自动补画师串」开关时，不传才会自动套平台默认画师串。）
-                ★以上平台参数未传时回落平台配置默认值，不要无脑传；负向未传时 NAI 会自动套用插件已启用的负向模板。
+                ★以上平台参数未传时回落平台配置默认值，不要无脑传；负向提示词仍按上面规则主动写，不要留空等插件补。
 
         ★外部插件调用专属两个参数（由调用方在代码层声明，AI 自己不要传）：
         - silent：静默生图——不发处理中卡 / 排队提示 / 失败卡 / 结果卡 / 任何文字提示，
@@ -20529,7 +20535,7 @@ class ComfyUIDrawPlugin(Star):
           氛围、场景、材质这些**非外观**维度写足（同 comfyui_draw 的「细节密度」），
           但别为了丰富去补外观；画质前缀由插件自动加，你不用写。
           ★外观以用户描述为准，别赌模型自己编的特征。
-        - negative_prompt 同规则。
+        - ★负面提示词必须主动写（negative_prompt）：同 comfyui_draw——标签系写英文负向 tag 串（worst quality, low quality, bad anatomy, bad hands 等），多人再加畸形抑制词，自然语言系 CFG=1 底模可留空；不要指望插件兜底。
 
         ★外部插件调用专属两个参数（由调用方在代码层声明，AI 自己不要传）：
         - silent：静默生图——不发处理中卡 / 失败卡 / 结果卡 / 任何文字提示，只出图；
@@ -20543,7 +20549,7 @@ class ComfyUIDrawPlugin(Star):
 
         Args:
             prompt(string): 【必填】基于参考图的变换/生成描述（中文或英文均可），直接给文本，别留空、别包裹 markdown。
-            negative_prompt(string): 负向提示词，可选。
+            negative_prompt(string): ★负向提示词，默认要写，别留空（详见上方「负面提示词必须主动写」）。标签系写英文负向 tag 串、多人加畸形抑制词，仅自然语言系 CFG=1 底模可留空。
             img2img_workflow(string): 图生图工作流名。★用户要特定画风时必须先调 comfyui_workflows 查真实列表再填确切名，禁止凭记忆猜；
                 用户完全没指定画风时才留空（用默认图生图工作流）。
             loras(array[string]): 要启用的 LoRA 名/关键字，每项可带权重（"catgirl:0.8"）。★硬规则：用户要求某风格/画风/角色时，
