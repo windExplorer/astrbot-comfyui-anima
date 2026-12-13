@@ -9305,6 +9305,18 @@ class ComfyUIDrawPlugin(Star):
             negative = _default_neg
             logger.info(f"【提示词】 用户未提供负向提示词，使用工作流固定负向提示词")
 
+        # v8.16.7：ComfyUI 链路补齐「默认负向」兜底，与 NAI/OpenAI 平台链路同口径
+        # （平台链路见上方 _do_draw_nai_style 的 default_negative / enabled_negative_text）。
+        # 此前 comfyui_draw 的 docstring 承诺「用户没给负向时插件会照常套用默认负面词，
+        # 你不用管」，但 ComfyUI 链路根本没实现——LLM 信了这句就不传 negative_prompt，
+        # 于是负向节点/摘要/图库归档/大图详情四处全空。现按同一优先级兜底：
+        #   调用方显式传入 > 工作流固定负向 > 平台「负面词模板」里启用的条目
+        # 合并模板走 enabled_negative_text()（逗号连接、去重保序）；未启用任何模板时仍为空。
+        if not (negative or "").strip():
+            negative = self._platform_store().enabled_negative_text()
+            if negative:
+                logger.info(f"【负面词】 ComfyUI 链路套用启用的负面词模板 → {negative[:60]}")
+
         # 加载工作流 JSON
         # temp 清理做节流：同步扫 temp 目录 + 图库 LRU 不必每次出图都跑（大图库下会阻塞
         # 事件循环、拖慢整个出图准备阶段）。默认至少间隔 600s 才真正清一次。
