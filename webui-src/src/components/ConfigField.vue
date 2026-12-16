@@ -55,6 +55,22 @@
       </div>
     </div>
 
+    <!-- LLM 服务商选择（_special: select_provider）：可搜索下拉，支持留空走默认模型 -->
+    <div v-else-if="isProviderSelect" class="provider-select">
+      <n-select
+        :value="String(modelValue ?? '')"
+        :options="providerOptions"
+        :loading="providersLoading"
+        filterable
+        tag
+        clearable
+        size="small"
+        placeholder="搜索并选择 LLM 服务商（留空则用默认对话模型）"
+        @update:value="onProviderChange"
+      />
+      <div v-if="providersError" class="field-hint-text provider-err">{{ providersError }}</div>
+    </div>
+
     <!-- 多行文本 -->
     <n-input
       v-else-if="field?.type === 'text'"
@@ -115,6 +131,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { NSwitch, NInput, NInputNumber, NSlider, NSelect, NButton, NDynamicTags } from "naive-ui";
+import { apiGet } from "@/api/bridge";
 
 const props = defineProps<{
   fieldKey: string;
@@ -194,6 +211,61 @@ function onTags(tags: string[]) {
     emit("update:modelValue", tags.join("\n"));
 }
 
+// 服务商选择（_special: "select_provider"）：从后端拉取 AstrBot 已配置的
+// 对话 LLM 服务商，做成可搜索下拉；仍允许手动输入（tag）与留空（走默认模型）。
+const isProviderSelect = computed(() => props.field?._special === "select_provider");
+const providers = ref<Array<{ id: string; model?: string; type?: string }>>([]);
+const providersLoading = ref(false);
+const providersError = ref("");
+let providersLoaded = false;
+
+async function loadProviders() {
+  if (providersLoaded) return;
+  providersLoading.value = true;
+  providersError.value = "";
+  try {
+    const data = await apiGet("providers");
+    const list = data && Array.isArray(data.providers) ? data.providers : [];
+    providers.value = list;
+    providersLoaded = true;
+  } catch (e: any) {
+    providersError.value = e?.message || "读取服务商列表失败，可手动输入 provider id";
+  } finally {
+    providersLoading.value = false;
+  }
+}
+
+const providerOptions = computed(() => {
+  const opts: Array<{ label: string; value: string }> = [
+    { label: "（留空：使用 AstrBot 默认对话模型）", value: "" },
+  ];
+  const seen = new Set<string>();
+  for (const p of providers.value) {
+    const id = String((p as any)?.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const model = String((p as any)?.model || "").trim();
+    opts.push({ label: model ? `${id} · ${model}` : id, value: id });
+  }
+  const cur = String(props.modelValue ?? "").trim();
+  if (cur && !seen.has(cur)) {
+    opts.push({ label: `${cur}（当前配置，未在服务商列表中找到）`, value: cur });
+  }
+  return opts;
+});
+
+function onProviderChange(v: any) {
+  emit("update:modelValue", v == null ? "" : String(v));
+}
+
+watch(
+  isProviderSelect,
+  (yes) => {
+    if (yes) loadProviders();
+  },
+  { immediate: true }
+);
+
 // object 类型：子字段变化时，拼成新对象向上 emit
 function onSubUpdate(fk: string, v: any) {
   const cur: Record<string, any> = { ...(props.modelValue && typeof props.modelValue === "object" ? props.modelValue : {}) };
@@ -222,6 +294,8 @@ function onSubUpdate(fk: string, v: any) {
 .field-hint-text { color: var(--text-sub); font-size: 11px; line-height: 1.4; }
 .field-desc { color: var(--text-sub); font-size: 12px; }
 .kvlines { display: flex; flex-direction: column; gap: 8px; }
+.provider-select { display: flex; flex-direction: column; gap: 4px; }
+.provider-err { color: #e88080; }
 .idlines { display: flex; flex-direction: column; gap: 6px; }
 .idlines-tip { font-size: 11px; color: var(--text-sub); line-height: 1.4; }
 .kv-row { display: flex; align-items: center; gap: 6px; }

@@ -520,6 +520,11 @@ class StandaloneWebUI:
             if not sp.exists():
                 return _err("找不到 _conf_schema.json")
             return _ok(json.loads(sp.read_text(encoding="utf-8")))
+        if path == "/providers" and method == "GET":
+            try:
+                return _ok({"providers": webui_api.collect_llm_providers(self.plugin)})
+            except Exception as e:
+                return _err(f"读取 LLM 服务商列表失败: {e}")
         # 老婆插件角色 + 主参考图状态（WebUI 展示；refresh=1 强制清缓存）
         if path == "/role-card/roles" and method == "GET":
             try:

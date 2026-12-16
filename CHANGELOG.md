@@ -4,6 +4,19 @@
 （v7.9.9 → v7.10.0：按本仓库约定 Z 到 10 进位为 Y+1，不出现 v7.9.10。）
 （v7.10.10 → v7.11.0：同上进位规则，Z 到 10 进位为 Y+1。）
 
+## v8.17.0（Vue 控制台服务商配置改为可搜索下拉：补齐 `_special: select_provider`）
+
+**现象**：自定义控制台「插件配置」页里，「指定用于『理解指令并调用工具』的大模型」（`llm_model`）和「LLM 翻译用模型」（`translate_llm_model`）都是纯文本输入框，用户要自己记住并手抄 AstrBot 里的 provider id，填错也不会有提示。AstrBot 原生配置面板支持 schema 里的 `_special: "select_provider"` 自动列服务商，但 Vue 控制台没实现这个分支。
+
+**根因**：`webui-src/src/components/ConfigField.vue` 只按 `type` / `options` / `editor` 渲染，完全忽略 `_special`；后端 `webui_api.py` 与独立 WebUI 通道也没有暴露 AstrBot 已加载 LLM 服务商列表的接口。
+
+**修复**：
+- `webui_api.py`：新增模块级 `collect_llm_providers(plugin)`，从 `context.get_all_providers()` 取对话 LLM 服务商，返回 `{id, model, type}`（`id` 即 `llm_generate(chat_provider_id=...)` 所需值），异常时安全返回空列表；新增 `WebUIApi.get_providers()` 并注册 `GET /providers` 路由。
+- `standalone_webui.py`：独立 WebUI 通道同步 `/providers` GET 分发，复用 `webui_api.collect_llm_providers`，两通道同口径。
+- `webui-src/src/components/ConfigField.vue`：识别 `field._special === "select_provider"`，渲染 `n-select`（`filterable` + `tag` + `clearable`），选项来自 `/providers`，显示为 `provider_id · model`；首项「（留空：使用 AstrBot 默认对话模型）」；当前配置值若不在服务商列表（服务商被改名/删除）也会保留为一个选项，避免打开配置页即被静默清空；列表读取失败时允许手动输入 provider id 并显示错误提示。该分支同时覆盖 `llm_model` 与 `translate_llm_model`。
+- **排查结论（llm_model 作用范围）**：配置 `llm_model` **不会**让日常聊天改走该模型。聊天说「画一张xx」仍由 AstrBot 默认对话模型（或会话级模型覆盖）处理并由它决定是否调用 `comfyui_draw`；`llm_model` 只在工具参数空洞时作为参数提取兜底（`_llm_extract_args`）：第三方插件带 `source` 调用且未传 prompt、以及 `comfyui_gallery` search 模式未传 keyword 时才会调用它；普通 LLM 工具调用缺 prompt 会被拒绝并要求模型补齐重试，不会自动改走指定模型。若要让对话本身使用另一个模型，需在 AstrBot 的默认对话模型或会话模型覆盖里设置。
+- `compileall`、前端构建与相关自检通过。
+
 ## v8.16.9（让 LLM 主动写负面提示词：docstring / SKILL 口径从「可选、你不用管」改为「必须写」）
 
 **现象**：出图时 LLM 调 `comfyui_draw` 从不传 `negative_prompt`，大图详情负面词为空。问它原因，答「工作流默认带负面词、不传就自动套用，所以没写」。

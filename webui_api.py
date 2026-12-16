@@ -76,6 +76,53 @@ _ORIG_B64_MAX = 8 * 1024 * 1024
 ROUTE_METHODS: "dict[str, list[str]]" = {}
 
 
+def collect_llm_providers(plugin) -> "list[dict]":
+    """收集 AstrBot 当前已加载的对话 LLM 服务商，供 WebUI 下拉选择。
+
+    返回 [{id, model, type}]，id 即 llm_generate(chat_provider_id=...) 所需的
+    provider_config["id"]。取不到 context / 列表时返回空列表，绝不抛错。
+    """
+    out: "list[dict]" = []
+    try:
+        ctx = getattr(plugin, "context", None)
+        raw = []
+        if ctx is not None:
+            try:
+                raw = ctx.get_all_providers() or []
+            except Exception:
+                raw = []
+        seen: "set[str]" = set()
+        for p in raw:
+            try:
+                pc = getattr(p, "provider_config", None) or {}
+                pid = str(pc.get("id") or "").strip()
+                if not pid:
+                    try:
+                        pid = str(p.meta().id or "").strip()
+                    except Exception:
+                        pid = ""
+                if not pid or pid in seen:
+                    continue
+                seen.add(pid)
+                model = ""
+                try:
+                    model = str(p.get_model() or "")
+                except Exception:
+                    model = ""
+                if not model:
+                    model = str(pc.get("model") or "")
+                out.append({
+                    "id": pid,
+                    "model": model,
+                    "type": str(pc.get("type") or ""),
+                })
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
 def build_route_methods(routes) -> "dict[str, list[str]]":
     """把 routes 列表归并成「路径 → 允许方法集」。
 
@@ -493,6 +540,12 @@ class WebUIApi:
             return json_response(schema)
         except Exception as e:
             return error_response(f"读取配置 schema 失败: {e}")
+
+    async def get_providers(self):
+        try:
+            return json_response({"providers": collect_llm_providers(self.plugin)})
+        except Exception as e:
+            return error_response(f"读取 LLM 服务商列表失败: {e}")
 
     async def role_cards(self):
         """老婆插件角色 + 主参考图状态（WebUI 展示；缺失的进 missing 提示）。"""
@@ -4020,6 +4073,7 @@ def register_web_api(plugin) -> None:
 
     routes = [
         (f"{prefix}/schema", _h("get_schema"), ["GET"], "读取配置 schema"),
+        (f"{prefix}/providers", _h("get_providers"), ["GET"], "读取可用 LLM 服务商列表"),
         (f"{prefix}/role-card/roles", _h("role_cards"), ["GET"], "老婆插件角色与主参考图状态"),
         (f"{prefix}/config", _h("get_config"), ["GET"], "读取控制台配置"),
         (f"{prefix}/config", _h("save_config"), ["POST"], "保存控制台配置"),
